@@ -1,9 +1,9 @@
 <script lang="ts">
   import InlayMark from '../shared/InlayMark.svelte';
-  import ProOverview from './ProOverview.svelte';
+  import ProFaq from './ProFaq.svelte';
   import ProSignIn from './ProSignIn.svelte';
-  import { getProCopy } from '../shared/pro-copy.js';
-  import { onMount } from 'svelte';
+  import { getProCopy, PRICING_PAGE_URL } from '../shared/pro-copy.js';
+  import { onMount, tick } from 'svelte';
   import {
     CLOUD_SESSION_STORAGE_KEY,
     CloudSessionSchema,
@@ -23,6 +23,7 @@
   import {
     BYOK_PROVIDER_PRESETS,
     configuredKeySlots,
+    deepModesNeedPro,
     DEFAULT_SETTINGS,
     defaultTranslationModel,
     defaultWordSenseModel,
@@ -61,8 +62,20 @@
     WordSenseProviderSchema,
   } from '../shared/types.js';
 
-  type TabId = 'general' | 'vocab' | 'ai' | 'pro';
+  type TabId = 'general' | 'vocab' | 'pro';
   type SignInIntent = 'account' | 'trial' | 'monthly' | 'annual';
+  type ProTrialState =
+    | { kind: 'signed_out' }
+    | { kind: 'available'; remaining: number; limit: number }
+    | { kind: 'used_up' }
+    | { kind: 'none' };
+  /** What a popup Pro gate asked this page to do when it opened. */
+  type ProHashAction = 'trial' | 'monthly' | 'annual';
+  const PRO_HASH_ACTIONS: Record<string, ProHashAction> = {
+    '#trial': 'trial',
+    '#upgrade-monthly': 'monthly',
+    '#upgrade-annual': 'annual',
+  };
   type VocabSubTab = 'study' | 'saved' | 'known';
   type KnownSourceFilter = 'user' | 'preset';
   type DrawerMode = 'add' | 'import';
@@ -82,9 +95,12 @@
   /** `info`: nothing is broken, the section just has less than it could (Inlay Cloud without Pro). */
   type SectionTestStatus = 'ok' | 'failed' | 'info';
 
+  // Resolve copy when rendering so a completed check follows display language changes.
+  type ProviderMessage = () => string;
+
   interface SectionTestResult {
     status: SectionTestStatus;
-    text: string;
+    text: ProviderMessage;
   }
 
   interface SectionTestResults {
@@ -99,7 +115,7 @@
     wordSense?: SectionTestResult;
     translation?: SectionTestResult;
     /** The check could not run at all (form incomplete, permission declined, no background). */
-    error?: string;
+    error?: ProviderMessage;
   }
 
   /** The order LLMs are listed in both provider pickers. */
@@ -177,14 +193,25 @@
   let ankiSyncing = $state(false);
   let ankiStatus = $state<string | null>(null);
 
-  // AI tab state
+  // Translation source (Inlay Cloud or own API key) state
   let showKey = $state<Record<SectionId, boolean>>({ wordSense: false, translation: false });
-  let showSplitProviders = $state(false);
+  /** The AI source panel is folded away unless this browser already uses a key. */
+  let sourceSettingsOpen = $state(false);
+  /** Which card is picked. Own key shows the per-task providers; it is a form state until saved. */
+  let aiMode = $state<'cloud' | 'byok'>('cloud');
+  /** The own-key form as it was before Inlay Cloud was picked, so picking own key again restores it. */
+  let byokFormBeforeCloud: Pick<
+    Settings,
+    'wordSenseProvider' | 'translationProvider' | 'wordSenseModel' | 'translationModel'
+  > | null = null;
   let testingProvider = $state(false);
   let savingProvider = $state(false);
   /** Saved key slots and the ones the saved providers use; never the keys themselves. */
   let storedKeySlots = $state<KeySlot[]>([]);
   let inUseKeySlots = $state<KeySlot[]>([]);
+  // What the reader actually uses: picking "own key" only edits the form until it is saved.
+  let savedDeepModesNeedPro = $state(true);
+  let proRefreshInFlight: Promise<ProAccountInfo | undefined> | null = null;
   let removingKeySlot = $state<KeySlot | null>(null);
   let savedKeysError = $state<string | null>(null);
   let testResult = $state<ProviderTestState | null>(null);
@@ -214,13 +241,30 @@
   const proCopy = $derived(getProCopy(settings.nativeLang));
   const signInTitle = $derived(
     signInIntent === 'monthly' || signInIntent === 'annual'
-      ? proCopy.continueTo(proCopy[signInIntent])
+      ? proCopy.signInToUpgrade
       : signInIntent === 'trial' ? proCopy.trySignIn : proCopy.signIn,
+  );
+  const signInPlanLabel = $derived(
+    signInIntent === 'monthly' || signInIntent === 'annual' ? `Inlay Pro · ${proCopy[signInIntent]}` : null,
+  );
+  const proTrial = $derived.by((): ProTrialState => {
+    if (!proAccount?.signedIn) return { kind: 'signed_out' };
+    const limit = proAccount.trialImmerseLimit ?? 0;
+    if (limit <= 0) return { kind: 'none' };
+    const remaining = proAccount.trialImmerseRemaining ?? 0;
+    return remaining > 0 ? { kind: 'available', remaining, limit } : { kind: 'used_up' };
+  });
+  /** Cloud sentences work only with Pro or a running trial; until then the option is shown locked. */
+  // An account still loading (or unreadable offline) is not locked: a paying reader must never be told to upgrade.
+  const cloudSentencesLocked = $derived(
+    proAccount !== null && proAccount.tier !== 'paid' && proTrial.kind !== 'available',
   );
   let proCodeExpiresMins = $state(10);
   let proCodeInput = $state('');
   let proDevCodeHint = $state<string | null>(null);
   let confirmingDeleteAccount = $state(false);
+  /** Set when the delete confirmation is cancelled so focus returns to the button that opened it. */
+  let refocusDeleteButton = false;
 
   let vocabRequestSeq = 0;
   let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -232,17 +276,16 @@
   const tabs = $derived<{ id: TabId; label: string; iconName: IconName }[]>([
     { id: 'general', label: ui.options.tabs.general, iconName: 'sliders' },
     { id: 'vocab', label: ui.options.tabs.vocab, iconName: 'bookOpen' },
-    { id: 'ai', label: ui.options.tabs.ai, iconName: 'sparkles' },
-    { id: 'pro', label: 'Pro', iconName: 'sparkles' },
+    { id: 'pro', label: proCopy.account, iconName: 'sparkles' },
   ]);
   const presetsForTarget = $derived([
+    { value: 'beginner' as ProficiencyLevel, label: ui.options.beginnerPresetLabel },
     ...getProficiencyLevels(settings.targetLang),
     { value: 'none' as ProficiencyLevel, label: ui.options.nonePresetLabel },
   ]);
   const isCloudMode = $derived(
     settings.wordSenseProvider === 'inlay_cloud' && settings.translationProvider === 'inlay_cloud',
   );
-  const singleByokLlm = $derived<LlmProvider>(asLlm(settings.translationProvider) ?? 'deepseek');
   const wordSenseSlot = $derived(wordSenseKeySlot(settings.wordSenseProvider));
   const wordSenseLlm = $derived(asLlm(settings.wordSenseProvider));
   const translationLlm = $derived(
@@ -453,16 +496,18 @@
       try {
         const [loadedSettings] = await Promise.all([getSettings(), hydrateCachedProAccount()]);
         settings = loadedSettings;
-        noteStoredKeys(settings);
-        showSplitProviders = settings.wordSenseProvider !== settings.translationProvider;
+        noteStoredSettings(settings);
+        sourceSettingsOpen = !isCloudMode;
+        aiMode = isCloudMode ? 'cloud' : 'byok';
         if (typeof window !== 'undefined') {
           if (window.location.hash === '#vocab-study') {
             activeTab = 'vocab';
             vocabSubTab = 'study';
-          } else if (window.location.hash === '#pro') {
-            activeTab = 'pro';
           } else if (window.location.hash === '#ai' || window.location.hash === '#ai-byok') {
-            activeTab = 'ai';
+            // The AI source settings live at the bottom of the General tab.
+            sourceSettingsOpen = true;
+          } else if (window.location.hash === '#pro' || window.location.hash in PRO_HASH_ACTIONS) {
+            activeTab = 'pro';
           }
         }
       } catch {
@@ -483,16 +528,19 @@
       if (activeTab === 'vocab') {
         void loadVocabList({ reset: true });
       } else if (activeTab === 'pro') {
-        void refreshProAccount();
+        await runProHashAction(window.location.hash);
       }
       if (window.location.hash === '#ai-byok') {
         await openByokSetup();
+      } else if (window.location.hash === '#ai') {
+        await tick();
+        document.getElementById('translation-source')?.scrollIntoView({ block: 'start' });
       }
     })();
 
     // Coming back from the checkout or verification tab re-reads the session automatically.
     const onVisible = (): void => {
-      if (document.visibilityState === 'visible' && (activeTab === 'ai' || activeTab === 'pro')) {
+      if (document.visibilityState === 'visible' && activeTab === 'pro') {
         void (async () => {
           await hydrateCachedProAccount();
           verifyingHuman = false;
@@ -568,7 +616,17 @@
    * automatic reads keep showing what is on screen when they fail.
    */
   async function refreshProAccount(manual = false): Promise<ProAccountInfo | undefined> {
-    if (proRefreshing) return;
+    // A second caller waits for the read in flight, so actions never run on a stale account.
+    if (proRefreshInFlight) return proRefreshInFlight;
+    proRefreshInFlight = readProAccount(manual);
+    try {
+      return await proRefreshInFlight;
+    } finally {
+      proRefreshInFlight = null;
+    }
+  }
+
+  async function readProAccount(manual: boolean): Promise<ProAccountInfo | undefined> {
     proRefreshing = true;
     if (manual) proError = null;
     try {
@@ -612,9 +670,74 @@
     void signInDialog?.open();
   }
 
+  /**
+   * A popup gate opens this page with what the reader chose. The hash is cleared first so a reload
+   * never opens a second checkout.
+   */
+  async function runProHashAction(hash: string): Promise<void> {
+    const action = PRO_HASH_ACTIONS[hash];
+    if (!action) {
+      void refreshProAccount();
+      return;
+    }
+    window.history.replaceState(null, '', '#pro');
+    const account = await refreshProAccount();
+    if ((account ?? proAccount)?.tier === 'paid') {
+      showToast(proCopy.proActive);
+      return;
+    }
+    // Readers with their own translation key already have every depth; the panel says so.
+    if (!savedDeepModesNeedPro) return;
+    if (action === 'trial') await handleTryTrial();
+    else await handleProStartCheckout(action);
+  }
+
+  /** Upgrade and trial buttons in the AI source run on the Account tab, where their progress and errors show. */
+  async function startProFromSource(action: 'trial' | 'annual'): Promise<void> {
+    switchTab('pro');
+    if (action === 'trial') await handleTryTrial();
+    else await handleProStartCheckout('annual');
+  }
+
   async function openByokSetup(): Promise<void> {
-    switchTab('ai');
+    switchTab('general');
+    sourceSettingsOpen = true;
     await handleSelectAiMode('byok');
+    await tick();
+    const section = document.getElementById('translation-source');
+    section?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    document.getElementById('word-sense-provider')?.focus({ preventScroll: true });
+  }
+
+  async function handleSelectAiMode(mode: 'cloud' | 'byok'): Promise<void> {
+    providerFormError = null;
+    testResult = null;
+    aiMode = mode;
+    if (mode === 'cloud') {
+      if (isCloudMode) return;
+      const { wordSenseProvider, translationProvider, wordSenseModel, translationModel } = settings;
+      byokFormBeforeCloud = { wordSenseProvider, translationProvider, wordSenseModel, translationModel };
+      await persistPatch(
+        { wordSenseProvider: 'inlay_cloud', translationProvider: 'inlay_cloud', wordSenseModel: '', translationModel: '' },
+        ui.options.aiCloudSavedToast,
+      );
+      return;
+    }
+    // A mixed or own-key setup is kept as it is; only an all-Cloud form gets one provider for both.
+    if (!isCloudMode) return;
+    // Only the form changes; nothing is saved until the reader presses Save.
+    if (byokFormBeforeCloud) {
+      settings = { ...settings, ...byokFormBeforeCloud };
+      return;
+    }
+    const preferredLlm = storedKeySlots.find((s): s is LlmProvider => s !== 'system_one') ?? 'deepseek';
+    settings = {
+      ...settings,
+      wordSenseProvider: preferredLlm,
+      translationProvider: preferredLlm,
+      wordSenseModel: '',
+      translationModel: '',
+    };
   }
 
   async function handleTryTrial(): Promise<void> {
@@ -622,11 +745,16 @@
       openSignIn('trial');
       return;
     }
+    if (proAccount.tier === 'paid') return;
+    if (proTrial.kind !== 'available') {
+      proError = proTrial.kind === 'used_up' ? proCopy.trialEmpty : proCopy.trialUnavailable;
+      return;
+    }
     proBusy = true;
     proError = null;
     try {
       settings = await saveSettings({ depth: 3, translationProvider: 'inlay_cloud' });
-      showSplitProviders = settings.wordSenseProvider !== settings.translationProvider;
+      noteStoredSettings(settings);
       showToast(proCopy.trialOn);
     } catch {
       proError = ui.options.validationSaveError;
@@ -642,11 +770,11 @@
       const res = await sendBg({ type: 'OPEN_CLOUD_TURNSTILE' });
       if (!res.ok) {
         verifyingHuman = false;
-        testResult = { ok: false, latencyMs: 0, error: res.error.message };
+        testResult = { ok: false, latencyMs: 0, error: () => resolveTestErrorReason(res.error.code) };
       }
     } catch {
       verifyingHuman = false;
-      testResult = { ok: false, latencyMs: 0, error: ui.options.bgWorkerError };
+      testResult = { ok: false, latencyMs: 0, error: () => ui.options.bgWorkerError };
     }
   }
 
@@ -740,6 +868,7 @@
         await handleProStartCheckout(intent);
       }
       await refreshProAccount();
+      if (intent === 'trial') await handleTryTrial();
     } catch {
       proSignInError = ui.options.bgWorkerError;
     } finally {
@@ -812,7 +941,8 @@
   function formatIsoDateShort(iso: string): string {
     const ms = Date.parse(iso);
     if (!Number.isFinite(ms)) return iso;
-    return new Date(ms).toLocaleDateString();
+    // Dates follow the interface language so "6/1" never reads as June 1 in a Vietnamese UI.
+    return new Date(ms).toLocaleDateString(settings.nativeLang, { dateStyle: 'medium' });
   }
 
   function selectVocabSubTab(subTab: VocabSubTab): void {
@@ -866,7 +996,7 @@
     errorBanner = null;
     try {
       settings = await saveSettings(patch);
-      noteStoredKeys(settings);
+      noteStoredSettings(settings);
       if (notice) showToast(notice);
     } catch {
       errorBanner = ui.options.validationSaveError;
@@ -875,7 +1005,11 @@
 
   async function handleTargetLangChange(targetLang: TargetLang): Promise<void> {
     if (settings.targetLang === targetLang || applyingPreset) return;
-    const nextLevel = defaultLevelForTarget(targetLang);
+    // Beginner and Manual mean the same thing in every language; exam levels do not carry over.
+    const nextLevel =
+      settings.level === 'beginner' || settings.level === 'none'
+        ? settings.level
+        : defaultLevelForTarget(targetLang);
     const nextReadingMode = defaultReadingModeForTarget(targetLang);
     applyingPreset = true;
     applyingLevel = nextLevel;
@@ -1261,7 +1395,8 @@
     }
   }
 
-  function noteStoredKeys(stored: Settings): void {
+  function noteStoredSettings(stored: Settings): void {
+    savedDeepModesNeedPro = deepModesNeedPro(stored);
     storedKeySlots = configuredKeySlots(stored);
     inUseKeySlots = [wordSenseKeySlot(stored.wordSenseProvider), asLlm(stored.translationProvider)].filter(
       (slot): slot is KeySlot => slot !== null,
@@ -1275,7 +1410,7 @@
     try {
       const removedKey = (await getSettings()).apiKeys[slot];
       const saved = await saveSettings({ apiKeys: { [slot]: '' } });
-      noteStoredKeys(saved);
+      noteStoredSettings(saved);
       // Only this slot: other fields may hold edits the user has not saved yet.
       settings.apiKeys[slot] = '';
       undoState = removedKey ? { kind: 'key_remove', slot, key: removedKey } : null;
@@ -1290,7 +1425,7 @@
   async function restoreRemovedKey(slot: KeySlot, key: string): Promise<void> {
     try {
       const saved = await saveSettings({ apiKeys: { [slot]: key } });
-      noteStoredKeys(saved);
+      noteStoredSettings(saved);
       settings.apiKeys[slot] = key;
       undoState = null;
       showToast(ui.options.keyRestoredToast(keySlotLabel(slot)));
@@ -1348,64 +1483,6 @@
     return BYOK_PROVIDER_PRESETS[slot].keyPlaceholder;
   }
 
-  async function handleSelectAiMode(mode: 'cloud' | 'byok'): Promise<void> {
-    providerFormError = null;
-    testResult = null;
-    if (mode === 'cloud') {
-      showSplitProviders = false;
-      if (isCloudMode) return;
-      await persistPatch(
-        {
-          wordSenseProvider: 'inlay_cloud',
-          translationProvider: 'inlay_cloud',
-          wordSenseModel: '',
-          translationModel: '',
-        },
-        ui.options.aiCloudSavedToast,
-      );
-      return;
-    }
-    showSplitProviders = false;
-    if (
-      !isCloudMode &&
-      asLlm(settings.wordSenseProvider) !== null &&
-      settings.wordSenseProvider === settings.translationProvider
-    ) {
-      return;
-    }
-    const preferredLlm =
-      storedKeySlots.find((s): s is LlmProvider => s !== 'system_one') ?? 'deepseek';
-    settings = {
-      ...settings,
-      wordSenseProvider: preferredLlm,
-      translationProvider: preferredLlm,
-      wordSenseModel: '',
-      translationModel: '',
-    };
-  }
-
-  function handleSelectUnifiedByokLlm(value: string): void {
-    const parsed = LlmProviderSchema.safeParse(value);
-    if (!parsed.success) return;
-    settings = {
-      ...settings,
-      wordSenseProvider: parsed.data,
-      translationProvider: parsed.data,
-      wordSenseModel: '',
-      translationModel: '',
-    };
-    testResult = null;
-    providerFormError = null;
-  }
-
-  function handleUnifiedModelInput(value: string): void {
-    settings = {
-      ...settings,
-      wordSenseModel: value,
-      translationModel: value,
-    };
-  }
-
   function handleSelectWordSense(value: string): void {
     const parsed = WordSenseProviderSchema.safeParse(value);
     if (!parsed.success || parsed.data === settings.wordSenseProvider) return;
@@ -1418,6 +1495,7 @@
   function handleSelectTranslation(value: string): void {
     const parsed = TranslationProviderSchema.safeParse(value);
     if (!parsed.success || parsed.data === settings.translationProvider) return;
+    if (parsed.data === 'inlay_cloud' && cloudSentencesLocked) return;
     settings = { ...settings, translationProvider: parsed.data, translationModel: '' };
     testResult = null;
     providerFormError = null;
@@ -1492,32 +1570,32 @@
   }
 
   /** What a section still needs before it can make a call, or null when it is ready. */
-  function sectionProblem(candidate: Settings, section: SectionId): string | null {
+  function sectionProblem(candidate: Settings, section: SectionId): ProviderMessage | null {
     const provider: WordSenseProvider =
       section === 'wordSense' ? candidate.wordSenseProvider : candidate.translationProvider;
-    const sectionTitle = section === 'wordSense' ? ui.options.wordSenseTitle : ui.options.translationTitle;
+    const sectionTitle = () => section === 'wordSense' ? ui.options.wordSenseTitle : ui.options.translationTitle;
     switch (provider) {
       case 'inlay_cloud':
         return null;
       case 'system_one':
         return candidate.apiKeys.system_one && isAllowedEndpoint(candidate.systemOneUrl)
           ? null
-          : ui.options.systemOneIncomplete;
+          : () => ui.options.systemOneIncomplete;
       case 'gemini_decision':
         return candidate.apiKeys.gemini
           ? null
-          : ui.options.missingKey(sectionTitle, ui.options.geminiDecisionLabel);
+          : () => ui.options.missingKey(sectionTitle(), ui.options.geminiDecisionLabel);
       case 'custom':
         // A local model server often needs no key, so the base URL is what makes it usable.
-        return candidate.llmBaseUrls.custom ? null : ui.options.customBaseUrlRequired;
+        return candidate.llmBaseUrls.custom ? null : () => ui.options.customBaseUrlRequired;
       default:
-        return candidate.apiKeys[provider] ? null : ui.options.missingKey(sectionTitle, llmLabel(provider));
+        return candidate.apiKeys[provider] ? null : () => ui.options.missingKey(sectionTitle(), llmLabel(provider));
     }
   }
 
-  function validateProviderCandidate(candidate: Settings): string | null {
+  function validateProviderCandidate(candidate: Settings): ProviderMessage | null {
     if (!SettingsSchema.safeParse(candidate).success) {
-      return ui.options.invalidProviderConfig;
+      return () => ui.options.invalidProviderConfig;
     }
     return sectionProblem(candidate, 'wordSense') ?? sectionProblem(candidate, 'translation');
   }
@@ -1562,7 +1640,7 @@
     const candidate = buildProviderCandidate();
     const problem = validateProviderCandidate(candidate);
     if (problem) {
-      providerFormError = problem;
+      providerFormError = problem();
       return;
     }
     savingProvider = true;
@@ -1578,7 +1656,7 @@
         translationModel: candidate.translationModel,
         ...shownProviderSlots(candidate),
       });
-      noteStoredKeys(settings);
+      noteStoredSettings(settings);
       showToast(ui.options.providerSavedToast);
     } catch {
       // The form keeps what the user typed, so they can fix it and save again.
@@ -1623,7 +1701,7 @@
     }
   }
 
-  function failedSections(text: string): SectionTestResults {
+  function failedSections(text: ProviderMessage): SectionTestResults {
     return {
       latencyMs: 0,
       wordSense: { status: 'failed', text },
@@ -1635,63 +1713,64 @@
   async function testInlayCloudSections(): Promise<SectionTestResults> {
     const res = await sendBg({ type: 'TEST_PROVIDER', payload: { mode: 'managed_free' } });
     if (!res.ok) {
-      return failedSections(resolveTestErrorReason(res.error.code));
+      return failedSections(() => resolveTestErrorReason(res.error.code));
     }
     const pro = res.data.ok && res.data.capabilities.immerse;
     return {
       latencyMs: res.data.latencyMs,
-      wordSense: { status: res.data.ok ? 'ok' : 'failed', text: formatCloudDetail(res.data) },
+      wordSense: { status: res.data.ok ? 'ok' : 'failed', text: () => formatCloudDetail(res.data) },
       translation: pro
-        ? { status: 'ok', text: ui.options.cloudTestConnectedPro }
-        : { status: res.data.ok ? 'info' : 'failed', text: ui.options.proNotActive },
+        ? { status: 'ok', text: () => ui.options.cloudTestConnectedPro }
+        : { status: res.data.ok ? 'info' : 'failed', text: () => ui.options.proNotActive },
     };
   }
 
   function ownKeyCheckText(
     check: { ok: boolean; statusCode?: string } | undefined,
-    label: string,
+    label: ProviderMessage,
     model: string,
   ): SectionTestResult {
     if (!check) {
-      return { status: 'failed', text: ui.options.testGenericFailedReason };
+      return { status: 'failed', text: () => ui.options.testGenericFailedReason };
     }
     return {
       status: check.ok ? 'ok' : 'failed',
-      text: check.ok
-        ? ui.options.byokCheckConnected(label, model)
-        : ui.options.byokCheckFailed(label, model, resolveTestErrorReason(check.statusCode)),
+      text: () => check.ok
+        ? ui.options.byokCheckConnected(label(), model)
+        : ui.options.byokCheckFailed(label(), model, resolveTestErrorReason(check.statusCode)),
     };
   }
 
   /** Checks the sections that use the user's keys, with the unsaved form values. */
   async function testOwnKeySections(candidate: Settings): Promise<SectionTestResults> {
+    const { wordSenseProvider, wordSenseModel, translationProvider, translationModel } = candidate;
     const res = await sendBg({
       type: 'TEST_PROVIDER',
       payload: {
         mode: 'byok',
-        wordSenseProvider: candidate.wordSenseProvider,
-        wordSenseModel: candidate.wordSenseModel,
-        translationProvider: candidate.translationProvider,
-        translationModel: candidate.translationModel,
+        wordSenseProvider,
+        wordSenseModel,
+        translationProvider,
+        translationModel,
         apiKeys: candidate.apiKeys,
         llmBaseUrls: candidate.llmBaseUrls,
         systemOneUrl: candidate.systemOneUrl,
       },
     });
     if (!res.ok) {
-      return failedSections(resolveTestErrorReason(res.error.code));
+      return failedSections(() => resolveTestErrorReason(res.error.code));
     }
     return {
       latencyMs: res.data.latencyMs,
       wordSense: ownKeyCheckText(
         res.data.checks?.wordSense,
-        wordSenseLabel(candidate.wordSenseProvider),
-        candidate.wordSenseModel || defaultWordSenseModel(candidate.wordSenseProvider),
+        () => wordSenseLabel(wordSenseProvider),
+        wordSenseModel || defaultWordSenseModel(wordSenseProvider),
       ),
       translation: ownKeyCheckText(
         res.data.checks?.translation,
-        translationLabel(candidate.translationProvider),
-        candidate.translationModel || defaultTranslationModel(candidate.translationProvider),
+        () => translationLabel(translationProvider),
+        translationModel || defaultTranslationModel(translationProvider),
       ),
     };
   }
@@ -1708,7 +1787,7 @@
         return;
       }
       if (!(await ensureOptionalHostPermissions(candidateCustomEndpoints(candidate)))) {
-        testResult = { ok: false, latencyMs: 0, error: ui.options.endpointPermDeclined };
+        testResult = { ok: false, latencyMs: 0, error: () => ui.options.endpointPermDeclined };
         return;
       }
       const wordOnCloud = candidate.wordSenseProvider === 'inlay_cloud';
@@ -1730,7 +1809,7 @@
       };
     } catch (err) {
       if (err instanceof InlayInvariantError) throw err;
-      testResult = { ok: false, latencyMs: 0, error: ui.options.bgWorkerError };
+      testResult = { ok: false, latencyMs: 0, error: () => ui.options.bgWorkerError };
     } finally {
       testingProvider = false;
     }
@@ -1933,7 +2012,7 @@
         res.data.savedCount,
       );
       settings = await getSettings();
-      noteStoredKeys(settings);
+      noteStoredSettings(settings);
       await Promise.all([refreshDashboard(), loadVocabList({ reset: true })]);
     } catch {
       backupError = ui.options.backupImportError;
@@ -1962,71 +2041,440 @@
   </svg>
 {/snippet}
 
-{#snippet proSignedInAccount(account: ProAccountInfo)}
-  {#if account.email}
-    <p class="muted">{account.email}</p>
-  {/if}
-  {#if account.offline}
-    <p class="hint" role="status">{ui.options.proOfflineHint}</p>
-  {/if}
-  {#if account.tier === 'paid'}
-    {#if account.subscription}
-      <p class="hint">
-        {account.subscription.cancelAtPeriodEnd
-          ? ui.options.proCancelsOn(formatIsoDateShort(account.subscription.currentPeriodEnd))
-          : ui.options.proRenewsOn(formatIsoDateShort(account.subscription.currentPeriodEnd))}
-      </p>
-    {/if}
-    {#if account.quota}
-      <p class="hint">
-        {ui.options.proQuotaSummary(account.quota.immerseRemaining, account.quota.immerseLimit)}
-      </p>
-      {#if account.quota.immerseLimit > 0}
-        <progress
-          aria-label={ui.options.proQuotaSummary(account.quota.immerseRemaining, account.quota.immerseLimit)}
-          max={account.quota.immerseLimit}
-          value={account.quota.immerseRemaining}
-        ></progress>
-      {/if}
-    {/if}
-  {/if}
-
-  <div class="row-actions">
-    <button
-      type="button"
-      class="btn"
-      disabled={proRefreshing}
-      onclick={() => void refreshProAccount(true)}
-    >
-      {@render icon('refresh', 14, proRefreshing ? 'spin' : '')}
-      <span>{ui.options.proRefreshBtn}</span>
-    </button>
-    {#if account.hasBillingPortal}
+{#snippet keyField(section: SectionId, slot: KeySlot)}
+  <div class="field">
+    <label for={`${section}-key`}>{ui.options.apiKeyLabel(keySlotLabel(slot))}</label>
+    <div class="inline-action">
+      <input
+        id={`${section}-key`}
+        type={showKey[section] ? 'text' : 'password'}
+        autocomplete="off"
+        spellcheck="false"
+        placeholder={keyPlaceholder(slot)}
+        bind:value={settings.apiKeys[slot]}
+      />
       <button
         type="button"
-        class="btn btn-outline-primary"
-        disabled={proBusy}
-        onclick={() => void handleProOpenPortal()}
+        class="btn btn-icon-only"
+        aria-label={showKey[section] ? ui.options.hideApiKey : ui.options.showApiKey}
+        title={showKey[section] ? ui.options.hideApiKey : ui.options.showApiKey}
+        onclick={() => (showKey[section] = !showKey[section])}
       >
-        {ui.options.proManageBillingBtn}
+        {@render icon(showKey[section] ? 'eyeOff' : 'eye', 15)}
+      </button>
+    </div>
+    {#if keyShared}
+      <span class="hint">{ui.options.sharedKeyHint}</span>
+    {/if}
+  </div>
+{/snippet}
+
+{#snippet baseUrlField(section: SectionId, llm: LlmProvider)}
+  {#if llm === 'custom'}
+    <div class="field">
+      <label for={`${section}-base-url`}>{ui.options.customBaseUrlLabel}</label>
+      <input
+        id={`${section}-base-url`}
+        type="url"
+        required
+        placeholder={BYOK_PROVIDER_PRESETS.custom.defaultBaseUrl}
+        bind:value={settings.llmBaseUrls.custom}
+      />
+      <span class="hint">{ui.options.customBaseUrlHint}</span>
+    </div>
+  {:else if llm !== 'gemini'}
+    <details class="advanced-box">
+      <summary>{ui.options.advancedSummary}</summary>
+      <div class="field" style="margin-top: 10px;">
+        <label for={`${section}-base-url`}>{ui.options.providerBaseUrlLabel}</label>
+        <input
+          id={`${section}-base-url`}
+          type="url"
+          placeholder={BYOK_PROVIDER_PRESETS[llm].defaultBaseUrl}
+          bind:value={settings.llmBaseUrls[llm]}
+        />
+      </div>
+    </details>
+  {/if}
+{/snippet}
+
+<!-- Free Cloud without an account needs a one-tap human check before Word mode lookups work. -->
+{#snippet freeCloudVerify()}
+  {#if cloudSessionVerified}
+    <p class="hint inline-row free-verified">{@render icon('checkCircle', 13)}<span>{ui.options.freeCloudVerifiedBadge}</span></p>
+  {:else}
+    <button
+      type="button"
+      class="btn btn-sm free-verify-btn"
+      disabled={verifyingHuman}
+      onclick={() => void handleVerifyCloudHuman()}
+    >
+      {@render icon('checkCircle', 13)}
+      <span>{verifyingHuman ? ui.options.freeCloudVerifyingBtn : ui.options.freeCloudVerifyBtn}</span>
+    </button>
+    {#if verifyingHuman}
+      <p class="hint" role="status">{ui.options.freeCloudWaitingHint}</p>
+    {/if}
+  {/if}
+{/snippet}
+
+<!-- Sentence and Paragraph on Inlay Cloud need Pro: offered once, in the popup gate's words. -->
+{#snippet proSourceNudge()}
+  <div class="pro-source-nudge">
+    <div class="pro-source-text">
+      <span class="pro-source-eyebrow"><span class="pearl" aria-hidden="true"></span>Inlay Pro</span>
+      <strong>{proCopy.gateHeadline}</strong>
+      <span class="hint">
+        {proTrial.kind === 'available' ? proCopy.trialLeft(proTrial.remaining, proTrial.limit) : proCopy.gateBody}
+      </span>
+    </div>
+    {#if proTrial.kind === 'signed_out' || proTrial.kind === 'available'}
+      <button type="button" class="btn btn-primary btn-sm" disabled={proBusy} onclick={() => void startProFromSource('trial')}>
+        {proTrial.kind === 'available' ? proCopy.trySentence : proCopy.tryFree}
+      </button>
+    {:else}
+      <button type="button" class="btn btn-primary btn-sm" disabled={proBusy} onclick={() => void startProFromSource('annual')}>
+        {proCopy.upgradeAnnual}
       </button>
     {/if}
-    <button type="button" class="btn" disabled={proBusy} onclick={() => void handleProLogout()}>
+  </div>
+{/snippet}
+
+<!-- Translation source: Inlay Cloud by default, the user's own API key for those who want it. -->
+{#snippet translationSource()}
+  <details class="panel source-panel" id="translation-source" bind:open={sourceSettingsOpen}>
+    <summary class="source-summary">
+      <span class="source-summary-text">
+        <span class="panel-title">{proCopy.sourceTitle}</span>
+        <span class="muted">{proCopy.sourceDesc}</span>
+      </span>
+      {@render icon('chevronDown', 16, 'source-chevron')}
+    </summary>
+    <div class="source-body">
+      <div class="ai-mode-grid" role="radiogroup" aria-label={ui.options.aiModeAria}>
+        <button
+          type="button"
+          role="radio"
+          aria-checked={aiMode === 'cloud'}
+          class="ai-mode-card"
+          class:ai-mode-card-active={aiMode === 'cloud'}
+          onclick={() => void handleSelectAiMode('cloud')}
+        >
+          <span class="ai-mode-head">{@render icon('cloud', 16)}<strong>{ui.options.aiModeCloudTitle}</strong></span>
+          <span class="hint">{ui.options.aiModeCloudDesc}</span>
+        </button>
+        <button
+          type="button"
+          role="radio"
+          aria-checked={aiMode === 'byok'}
+          class="ai-mode-card"
+          class:ai-mode-card-active={aiMode === 'byok'}
+          onclick={() => void handleSelectAiMode('byok')}
+        >
+          <span class="ai-mode-head">{@render icon('key', 16)}<strong>{ui.options.aiModeByokTitle}</strong></span>
+          <span class="hint">{ui.options.aiModeByokDesc}</span>
+        </button>
+      </div>
+
+        {#if aiMode === 'cloud'}
+          {#if proAccount?.tier === 'paid'}
+            <p class="hint inline-row pro-source-active">{@render icon('checkCircle', 13)}<span>{proCopy.proActive}</span></p>
+          {:else}
+            {@render proSourceNudge()}
+          {/if}
+          <div class="row-actions">
+            <button
+              type="button"
+              class="btn"
+              disabled={testingProvider}
+              onclick={() => void handleTestProviders()}
+            >
+              {@render icon('refresh', 14, testingProvider ? 'spin' : '')}
+              <span>{testingProvider ? ui.options.testingBtn : ui.options.testConnectionBtn}</span>
+            </button>
+            {#if !proAccount?.signedIn}
+              {@render freeCloudVerify()}
+            {/if}
+          </div>
+        {:else}
+          <div class="stack">
+            <div class="provider-stack">
+              <section class="provider-card" aria-labelledby="word-sense-title">
+                <div>
+                  <h3 id="word-sense-title" class="provider-title">{ui.options.wordSenseTitle}</h3>
+                  <p class="muted">{ui.options.wordSenseDesc}</p>
+                </div>
+
+                <div class="field">
+                  <label for="word-sense-provider">{ui.options.providerSelectLabel}</label>
+                  <select
+                    id="word-sense-provider"
+                    value={settings.wordSenseProvider}
+                    onchange={(e) => handleSelectWordSense(e.currentTarget.value)}
+                  >
+                    <optgroup label={ui.options.providerGroupInlay}>
+                      <option value="inlay_cloud">{ui.options.wordSenseInlayLabel}</option>
+                    </optgroup>
+                    <optgroup label={ui.options.providerGroupDecision}>
+                      <option value="gemini_decision">{ui.options.geminiDecisionLabel}</option>
+                      <option value="system_one">{ui.options.systemOneLabel}</option>
+                    </optgroup>
+                    <optgroup label={ui.options.providerGroupLlm}>
+                      {#each LLM_ORDER as provider (provider)}
+                        <option value={provider}>{llmLabel(provider)}</option>
+                      {/each}
+                    </optgroup>
+                  </select>
+                  <p class="hint">{wordSenseHint(settings.wordSenseProvider)}</p>
+                </div>
+
+                {#if settings.wordSenseProvider !== 'inlay_cloud'}
+                  {#if settings.wordSenseProvider === 'system_one'}
+                    <div class="field">
+                      <label for="system-one-url">{ui.options.systemOneUrlLabel}</label>
+                      <input
+                        id="system-one-url"
+                        type="url"
+                        required
+                        placeholder="https://api.cloudflare.com/client/v4/accounts/…/ai/run/@cf/cloudflare/clef-flash"
+                        bind:value={settings.systemOneUrl}
+                      />
+                    </div>
+                  {/if}
+                  <div class="form-grid">
+                    {#if wordSenseSlot}
+                      {@render keyField('wordSense', wordSenseSlot)}
+                    {/if}
+                    <div class="field">
+                      <label for="word-sense-model">{ui.options.modelLabel}</label>
+                      <input
+                        id="word-sense-model"
+                        type="text"
+                        placeholder={defaultWordSenseModel(settings.wordSenseProvider)}
+                        bind:value={settings.wordSenseModel}
+                      />
+                    </div>
+                  </div>
+                  {#if wordSenseLlm}
+                    {@render baseUrlField('wordSense', wordSenseLlm)}
+                  {/if}
+                {/if}
+              </section>
+
+              <section class="provider-card" aria-labelledby="translation-title">
+                <div>
+                  <h3 id="translation-title" class="provider-title">{ui.options.translationTitle}</h3>
+                  <p class="muted">{ui.options.translationDesc}</p>
+                </div>
+
+                <div class="field">
+                  <label for="translation-provider">{ui.options.providerSelectLabel}</label>
+                  <select
+                    id="translation-provider"
+                    value={settings.translationProvider}
+                    onchange={(e) => handleSelectTranslation(e.currentTarget.value)}
+                  >
+                    <optgroup label={ui.options.providerGroupInlay}>
+                      <option value="inlay_cloud" disabled={cloudSentencesLocked}>
+                        {cloudSentencesLocked ? proCopy.optionNeedsPro : ui.options.translationInlayLabel}
+                      </option>
+                    </optgroup>
+                    <optgroup label={ui.options.providerGroupLlm}>
+                      {#each LLM_ORDER as provider (provider)}
+                        <option value={provider}>{llmLabel(provider)}</option>
+                      {/each}
+                    </optgroup>
+                  </select>
+                  {#if translationLlm}
+                    <p class="hint">{ui.options.llmHints[translationLlm]}</p>
+                  {/if}
+                </div>
+
+                {#if translationLlm}
+                  <div class="form-grid">
+                    {#if !keyShared}
+                      {@render keyField('translation', translationLlm)}
+                    {/if}
+                    <div class="field">
+                      <label for="translation-model">{ui.options.modelLabel}</label>
+                      <input
+                        id="translation-model"
+                        type="text"
+                        placeholder={defaultTranslationModel(translationLlm)}
+                        bind:value={settings.translationModel}
+                      />
+                    </div>
+                  </div>
+                  {@render baseUrlField('translation', translationLlm)}
+                {:else if proAccount?.tier !== 'paid'}
+                  {@render proSourceNudge()}
+                {/if}
+              </section>
+            </div>
+
+            {#if providerFormError}
+              <div class="banner banner-error" role="alert">
+                <span class="inline-row">
+                  {@render icon('alert', 15)}
+                  <span>{providerFormError}</span>
+                </span>
+              </div>
+            {/if}
+
+            <div class="row-actions">
+              <button
+                type="button"
+                class="btn btn-primary"
+                disabled={savingProvider}
+                onclick={() => void handleSaveProviderSettings()}
+              >
+                {@render icon('check', 14)}
+                <span>{ui.options.saveSettingsBtn}</span>
+              </button>
+              <button
+                type="button"
+                class="btn"
+                disabled={testingProvider}
+                onclick={() => void handleTestProviders()}
+              >
+                {@render icon('refresh', 14, testingProvider ? 'spin' : '')}
+                <span>{testingProvider ? ui.options.testingBtn : ui.options.testConnectionBtn}</span>
+              </button>
+              {#if settings.wordSenseProvider === 'inlay_cloud' && !proAccount?.signedIn}
+                {@render freeCloudVerify()}
+              {/if}
+            </div>
+          </div>
+        {/if}
+
+        {#if testResult}
+          <div
+            class="banner"
+            class:banner-ok={testResult.ok}
+            class:banner-error={!testResult.ok}
+            role="status"
+          >
+            <div class="test-result-body">
+              <div class="inline-row">
+                {@render icon(testResult.ok ? 'checkCircle' : 'alert', 16)}
+                <strong>
+                  {testResult.ok ? ui.options.connectedLabel : ui.options.connectionFailedLabel}
+                </strong>
+                {#if !testResult.error}
+                  <span>· {testResult.latencyMs} ms</span>
+                {/if}
+              </div>
+              {#if testResult.error}
+                <div class="test-detail">{testResult.error()}</div>
+              {:else}
+                <div class="check-breakdown">
+                  {#if testResult.wordSense}
+                    <span
+                      class="check-pill"
+                      class:check-pill-ok={testResult.wordSense.status === 'ok'}
+                      class:check-pill-info={testResult.wordSense.status === 'info'}
+                    >
+                      {@render icon(pillIcon(testResult.wordSense.status), 12)}
+                      <span>{ui.options.wordSenseTitle}: {testResult.wordSense.text()}</span>
+                    </span>
+                  {/if}
+                  {#if testResult.translation}
+                    <span
+                      class="check-pill"
+                      class:check-pill-ok={testResult.translation.status === 'ok'}
+                      class:check-pill-info={testResult.translation.status === 'info'}
+                    >
+                      {@render icon(pillIcon(testResult.translation.status), 12)}
+                      <span>{ui.options.translationTitle}: {testResult.translation.text()}</span>
+                    </span>
+                  {/if}
+                </div>
+              {/if}
+            </div>
+          </div>
+        {/if}
+
+      {#if storedKeySlots.length > 0 || undoState?.kind === 'key_remove'}
+        <section class="saved-keys-block" aria-labelledby="saved-keys-title">
+          <div>
+            <h3 id="saved-keys-title" class="provider-title">{ui.options.savedKeysTitle}</h3>
+            <p class="muted">{ui.options.savedKeysDesc}</p>
+          </div>
+          {#if storedKeySlots.length > 0}
+            <ul class="saved-keys">
+              {#each storedKeySlots as slot (slot)}
+                <li class="saved-key-row">
+                  <span class="inline-row">
+                    {@render icon('key', 14)}
+                    <span>{keySlotLabel(slot)}</span>
+                    {#if inUseKeySlots.includes(slot)}
+                      <span class="badge-chip">{ui.options.keyInUseBadge}</span>
+                    {/if}
+                  </span>
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-danger-outline"
+                    aria-label={ui.options.removeKeyAria(keySlotLabel(slot))}
+                    disabled={removingKeySlot !== null}
+                    onclick={() => void handleRemoveKey(slot)}
+                  >
+                    {@render icon('trash', 13)}
+                    <span>{removingKeySlot === slot ? ui.options.removingKeyBtn : ui.options.removeKeyBtn}</span>
+                  </button>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+          {#if undoState?.kind === 'key_remove'}
+            <div class="toast toast-undo" role="status">
+              <span>{ui.options.removedKeyToast(keySlotLabel(undoState.slot))}</span>
+              <button type="button" class="btn btn-sm" disabled={undoing} onclick={() => void handleUndo()}>
+                {@render icon('undo', 13)}
+                <span>{undoing ? ui.options.undoingBtn : ui.options.undo}</span>
+              </button>
+            </div>
+          {/if}
+          {#if savedKeysError}
+            <div class="banner banner-error" role="alert">
+              <span class="inline-row">
+                {@render icon('alert', 15)}
+                <span>{savedKeysError}</span>
+              </span>
+            </div>
+          {/if}
+        </section>
+      {/if}
+    </div>
+  </details>
+{/snippet}
+
+{#snippet proAccountActions()}
+  <div class="pro-account-actions">
+    <button type="button" class="text-link-btn" disabled={proBusy} onclick={() => void handleProLogout()}>
       {ui.options.proSignOutBtn}
     </button>
     {#if !confirmingDeleteAccount}
       <button
         type="button"
-        class="btn btn-danger-outline"
+        class="text-link-btn text-link-danger"
         disabled={proBusy}
         onclick={() => (confirmingDeleteAccount = true)}
+        {@attach (el) => {
+          if (refocusDeleteButton) {
+            refocusDeleteButton = false;
+            el.focus();
+          }
+        }}
       >
         {ui.options.proDeleteAccountBtn}
       </button>
     {/if}
   </div>
+{/snippet}
+
+{#snippet proDeleteConfirm()}
   {#if confirmingDeleteAccount}
-    <div class="confirm-bar">
+    <div class="confirm-bar" role="group" aria-label={ui.options.proConfirmDeleteTitle}>
       <span>{ui.options.proConfirmDeleteTitle}</span>
       <div class="row-actions">
         <button
@@ -2037,12 +2485,192 @@
         >
           {ui.options.proConfirmDeleteBtn}
         </button>
-        <button type="button" class="btn btn-sm" onclick={() => (confirmingDeleteAccount = false)}>
+        <!-- Cancel is the safe default, so focus lands there when the confirmation opens. -->
+        <button
+          type="button"
+          class="btn btn-sm"
+          onclick={() => {
+            refocusDeleteButton = true;
+            confirmingDeleteAccount = false;
+          }}
+          {@attach (el) => el.focus()}
+        >
           {ui.options.proCancelBtn}
         </button>
       </div>
     </div>
   {/if}
+{/snippet}
+
+{#snippet proRefreshButton()}
+  <button
+    type="button"
+    class="btn btn-sm"
+    disabled={proRefreshing}
+    onclick={() => void refreshProAccount(true)}
+  >
+    {@render icon('refresh', 13, proRefreshing ? 'spin' : '')}
+    <span>{ui.options.proRefreshBtn}</span>
+  </button>
+{/snippet}
+
+<!-- Paid: the tab is about the subscription, not about selling it again. -->
+{#snippet proPaidStatus(account: ProAccountInfo)}
+  <section class="panel pro-status" aria-labelledby="pro-status-title">
+    <div class="pro-status-head">
+      <span class="pro-status-icon">{@render icon('checkCircle', 18)}</span>
+      <div class="pro-status-text">
+        <h2 id="pro-status-title" class="panel-title">{proCopy.proActive}</h2>
+        {#if account.email}<p class="muted">{proCopy.signedInAs(account.email)}</p>{/if}
+      </div>
+    </div>
+
+    {#if account.offline}
+      <p class="banner banner-neutral" role="status">{ui.options.proOfflineHint}</p>
+    {/if}
+
+    {#if account.subscription || (account.quota && account.quota.immerseLimit > 0)}
+    <dl class="pro-facts">
+      {#if account.subscription}
+        <div>
+          <dt>{proCopy.billing}</dt>
+          <dd>
+            {account.subscription.cancelAtPeriodEnd
+              ? ui.options.proCancelsOn(formatIsoDateShort(account.subscription.currentPeriodEnd))
+              : ui.options.proRenewsOn(formatIsoDateShort(account.subscription.currentPeriodEnd))}
+          </dd>
+        </div>
+      {/if}
+      {#if account.quota && account.quota.immerseLimit > 0}
+        <div>
+          <dt>{proCopy.sentence}</dt>
+          <dd>
+            <span>{ui.options.proQuotaSummary(account.quota.immerseRemaining, account.quota.immerseLimit)}</span>
+            <progress
+              aria-label={ui.options.proQuotaSummary(account.quota.immerseRemaining, account.quota.immerseLimit)}
+              max={account.quota.immerseLimit}
+              value={account.quota.immerseRemaining}
+            ></progress>
+          </dd>
+        </div>
+      {/if}
+    </dl>
+    {/if}
+
+    <div class="row-actions">
+      {#if account.hasBillingPortal}
+        <button
+          type="button"
+          class="btn btn-outline-primary"
+          disabled={proBusy}
+          onclick={() => void handleProOpenPortal()}
+        >
+          {ui.options.proManageBillingBtn}
+          {@render icon('externalLink', 13)}
+        </button>
+      {/if}
+      {@render proRefreshButton()}
+    </div>
+
+    {#if proError}
+      <div class="banner banner-error" role="alert">{proError}</div>
+    {/if}
+
+    <div class="pro-status-foot">
+      {@render proAccountActions()}
+    </div>
+    {@render proDeleteConfirm()}
+  </section>
+{/snippet}
+
+<!-- Not paid: who you are, then Pro offered once, plainly. Selling happens where a mode is locked. -->
+{#snippet proFreePanel()}
+  <section class="panel" aria-labelledby="account-title">
+    <h2 id="account-title" class="panel-title">{proCopy.account}</h2>
+    {#if proAccount?.signedIn}
+      <div class="pro-strip-row">
+        <div class="pro-strip-who">
+          <span class="pro-strip-email" title={proAccount.email}>{proAccount.email ?? proCopy.account}</span>
+          <span class="badge-chip">{proCopy.free}</span>
+        </div>
+        {@render proAccountActions()}
+      </div>
+      {#if proAccount.offline}
+        <p class="hint" role="status">{ui.options.proOfflineHint}</p>
+      {/if}
+      {@render proDeleteConfirm()}
+    {:else}
+      <p class="muted">{proCopy.signedOutLead}</p>
+      <div class="row-actions">
+        <button type="button" class="btn" onclick={() => openSignIn('account')}>{proCopy.signIn}</button>
+      </div>
+    {/if}
+    {#if proError}
+      <div class="banner banner-error" role="alert">{proError}</div>
+    {/if}
+  </section>
+
+  <section class="panel pro-offer" aria-labelledby="pro-title">
+    <div class="pro-offer-head">
+      <h2 id="pro-title" class="panel-title">Inlay Pro</h2>
+      <a class="pro-compare" href={PRICING_PAGE_URL} target="_blank" rel="noopener noreferrer">
+        <span>{proCopy.comparePlans}</span>{@render icon('externalLink', 12)}
+      </a>
+    </div>
+    {#if !savedDeepModesNeedPro}
+      <p class="muted inline-row pro-byok-note">{@render icon('key', 14)}<span>{proCopy.byokAllOpen}</span></p>
+      <div class="row-actions">
+        <button type="button" class="btn" onclick={() => void openByokSetup()}>{proCopy.manageKey}</button>
+      </div>
+    {:else}
+      <p class="muted">{proCopy.offerLead}</p>
+      <ul class="pro-offer-features">
+        {#each proCopy.proFeatures as feature (feature)}
+          <li>{@render icon('check', 14)}<span>{feature}</span></li>
+        {/each}
+      </ul>
+      <div class="row-actions">
+        <button
+          type="button"
+          class="btn btn-primary"
+          disabled={proBusy || proSigningIn !== null}
+          onclick={() => void handleProStartCheckout('annual')}
+        >
+          {proCheckoutPlan === 'annual' ? proCopy.opening : proCopy.upgradeAnnual}
+        </button>
+        <button
+          type="button"
+          class="btn btn-outline-primary"
+          disabled={proBusy || proSigningIn !== null}
+          onclick={() => void handleProStartCheckout('monthly')}
+        >
+          {proCheckoutPlan === 'monthly' ? proCopy.opening : proCopy.upgradeMonthly}
+        </button>
+      </div>
+      <p class="hint">{proCopy.annualDetail} {proCopy.checkoutNote}</p>
+      {#if proAwaitingCheckout}
+        <div class="banner banner-neutral pro-awaiting" role="status">
+          <span>{ui.options.proAfterCheckoutHint}</span>
+          {@render proRefreshButton()}
+        </div>
+      {/if}
+      {#if proTrial.kind === 'signed_out'}
+        <div class="pro-trial">
+          <button type="button" class="text-link-btn" onclick={() => void handleTryTrial()}>{proCopy.tryFree}</button>
+          <p class="hint">{proCopy.trialIntro}</p>
+        </div>
+      {:else if proTrial.kind === 'available'}
+        <div class="pro-trial pro-trial-row">
+          <span>{proCopy.trialLeft(proTrial.remaining, proTrial.limit)}</span>
+          <button type="button" class="btn btn-sm" disabled={proBusy} onclick={() => void handleTryTrial()}>
+            {proCopy.trySentence}
+          </button>
+        </div>
+      {:else if proTrial.kind === 'used_up'}
+        <p class="hint pro-trial">{proCopy.trialEmpty}</p>
+      {/if}
+    {/if}
+  </section>
 {/snippet}
 
 
@@ -2306,6 +2934,8 @@
           </ul>
         {/if}
       </section>
+
+      {@render translationSource()}
 
       <section class="panel">
         <div>
@@ -3040,513 +3670,21 @@
         </div>
       </details>
     </div>
-  {:else if activeTab === 'ai'}
-    {#snippet keyField(section: SectionId, slot: KeySlot)}
-      <div class="field">
-        <label for={`${section}-key`}>{ui.options.apiKeyLabel(keySlotLabel(slot))}</label>
-        <div class="inline-action">
-          <input
-            id={`${section}-key`}
-            type={showKey[section] ? 'text' : 'password'}
-            autocomplete="off"
-            spellcheck="false"
-            placeholder={keyPlaceholder(slot)}
-            bind:value={settings.apiKeys[slot]}
-          />
-          <button
-            type="button"
-            class="btn btn-icon-only"
-            aria-label={showKey[section] ? ui.options.hideApiKey : ui.options.showApiKey}
-            title={showKey[section] ? ui.options.hideApiKey : ui.options.showApiKey}
-            onclick={() => (showKey[section] = !showKey[section])}
-          >
-            {@render icon(showKey[section] ? 'eyeOff' : 'eye', 15)}
-          </button>
-        </div>
-        {#if keyShared}
-          <span class="hint">{ui.options.sharedKeyHint}</span>
-        {/if}
-      </div>
-    {/snippet}
-
-    {#snippet baseUrlField(section: SectionId, llm: LlmProvider)}
-      {#if llm === 'custom'}
-        <div class="field">
-          <label for={`${section}-base-url`}>{ui.options.customBaseUrlLabel}</label>
-          <input
-            id={`${section}-base-url`}
-            type="url"
-            required
-            placeholder={BYOK_PROVIDER_PRESETS.custom.defaultBaseUrl}
-            bind:value={settings.llmBaseUrls.custom}
-          />
-          <span class="hint">{ui.options.customBaseUrlHint}</span>
-        </div>
-      {:else if llm !== 'gemini'}
-        <details class="advanced-box">
-          <summary>{ui.options.advancedSummary}</summary>
-          <div class="field" style="margin-top: 10px;">
-            <label for={`${section}-base-url`}>{ui.options.providerBaseUrlLabel}</label>
-            <input
-              id={`${section}-base-url`}
-              type="url"
-              placeholder={BYOK_PROVIDER_PRESETS[llm].defaultBaseUrl}
-              bind:value={settings.llmBaseUrls[llm]}
-            />
-          </div>
-        </details>
-      {/if}
-    {/snippet}
-
-    {#snippet freeCloudVerifyCard()}
-      <div class="free-cloud-card">
-        <div class="pro-callout-head">
-          <strong>{ui.options.freeCloudTitle}</strong>
-          {#if cloudSessionVerified}
-            <span class="badge-chip badge-chip-pro">{ui.options.freeCloudVerifiedBadge}</span>
-          {:else}
-            <span class="badge-chip">{ui.options.freeCloudUnverifiedBadge}</span>
-          {/if}
-        </div>
-        <p class="muted">{ui.options.freeCloudDesc}</p>
-        {#if !cloudSessionVerified}
-          <div class="row-actions">
-            <button
-              type="button"
-              class="btn btn-primary"
-              disabled={verifyingHuman}
-              onclick={() => void handleVerifyCloudHuman()}
-            >
-              {@render icon('sparkles', 14)}
-              <span>
-                {verifyingHuman ? ui.options.freeCloudVerifyingBtn : ui.options.freeCloudVerifyBtn}
-              </span>
-            </button>
-          </div>
-          {#if verifyingHuman}
-            <p class="hint" role="status">{ui.options.freeCloudWaitingHint}</p>
-          {/if}
-        {/if}
-      </div>
-    {/snippet}
-
-    <div class="stack" role="tabpanel">
-      <section class="panel">
-        <div>
-          <h2 class="panel-title">{ui.options.aiProviderTitle}</h2>
-          <p class="muted">{ui.options.aiProviderDesc}</p>
-        </div>
-
-        <div class="ai-mode-grid" role="radiogroup" aria-label={ui.options.aiModeAria}>
-          <button
-            type="button"
-            role="radio"
-            aria-checked={isCloudMode && !showSplitProviders}
-            class="ai-mode-card"
-            class:ai-mode-card-active={isCloudMode && !showSplitProviders}
-            onclick={() => void handleSelectAiMode('cloud')}
-          >
-            <div class="ai-mode-head">
-              {@render icon('cloud', 16)}
-              <strong>{ui.options.aiModeCloudTitle}</strong>
-            </div>
-            <p class="hint">{ui.options.aiModeCloudDesc}</p>
-          </button>
-
-          <button
-            type="button"
-            role="radio"
-            aria-checked={!isCloudMode && !showSplitProviders}
-            class="ai-mode-card"
-            class:ai-mode-card-active={!isCloudMode && !showSplitProviders}
-            onclick={() => void handleSelectAiMode('byok')}
-          >
-            <div class="ai-mode-head">
-              {@render icon('key', 16)}
-              <strong>{ui.options.aiModeByokTitle}</strong>
-            </div>
-            <p class="hint">{ui.options.aiModeByokDesc}</p>
-          </button>
-        </div>
-
-        {#if !showSplitProviders}
-          {#if isCloudMode}
-            {#if !proAccount?.signedIn}
-              {@render freeCloudVerifyCard()}
-            {/if}
-
-            <div class="row-actions">
-              <button
-                type="button"
-                class="btn"
-                disabled={testingProvider}
-                onclick={() => void handleTestProviders()}
-              >
-                {@render icon('refresh', 14, testingProvider ? 'spin' : '')}
-                <span>{testingProvider ? ui.options.testingBtn : ui.options.testConnectionBtn}</span>
-              </button>
-            </div>
-          {:else}
-            <section class="provider-card" aria-label={ui.options.aiModeByokTitle}>
-              <div class="field">
-                <label for="unified-byok-provider">{ui.options.providerSelectLabel}</label>
-                <select
-                  id="unified-byok-provider"
-                  value={singleByokLlm}
-                  onchange={(e) => handleSelectUnifiedByokLlm(e.currentTarget.value)}
-                >
-                  {#each LLM_ORDER as provider (provider)}
-                    <option value={provider}>{llmLabel(provider)}</option>
-                  {/each}
-                </select>
-                <p class="hint">{ui.options.llmHints[singleByokLlm]}</p>
-              </div>
-
-              <div class="form-grid">
-                {@render keyField('translation', singleByokLlm)}
-                <div class="field">
-                  <label for="unified-byok-model">{ui.options.modelLabel}</label>
-                  <input
-                    id="unified-byok-model"
-                    type="text"
-                    placeholder={defaultTranslationModel(singleByokLlm)}
-                    value={settings.translationModel}
-                    oninput={(e) => handleUnifiedModelInput(e.currentTarget.value)}
-                  />
-                </div>
-              </div>
-              {@render baseUrlField('translation', singleByokLlm)}
-            </section>
-
-            {#if providerFormError}
-              <div class="banner banner-error" role="alert">
-                <span class="inline-row">
-                  {@render icon('alert', 15)}
-                  <span>{providerFormError}</span>
-                </span>
-              </div>
-            {/if}
-
-            <div class="row-actions">
-              <button
-                type="button"
-                class="btn btn-primary"
-                disabled={savingProvider}
-                onclick={() => void handleSaveProviderSettings()}
-              >
-                {@render icon('check', 14)}
-                <span>{ui.options.saveSettingsBtn}</span>
-              </button>
-              <button
-                type="button"
-                class="btn"
-                disabled={testingProvider}
-                onclick={() => void handleTestProviders()}
-              >
-                {@render icon('refresh', 14, testingProvider ? 'spin' : '')}
-                <span>{testingProvider ? ui.options.testingBtn : ui.options.testConnectionBtn}</span>
-              </button>
-            </div>
-          {/if}
-        {/if}
-
-        <details class="advanced-box" bind:open={showSplitProviders}>
-          <summary>{ui.options.aiSplitAdvancedSummary}</summary>
-          <div class="stack" style="margin-top: 12px;">
-            <div class="provider-stack">
-              <section class="provider-card" aria-labelledby="word-sense-title">
-                <div>
-                  <h3 id="word-sense-title" class="provider-title">{ui.options.wordSenseTitle}</h3>
-                  <p class="muted">{ui.options.wordSenseDesc}</p>
-                </div>
-
-                <div class="field">
-                  <label for="word-sense-provider">{ui.options.providerSelectLabel}</label>
-                  <select
-                    id="word-sense-provider"
-                    value={settings.wordSenseProvider}
-                    onchange={(e) => handleSelectWordSense(e.currentTarget.value)}
-                  >
-                    <optgroup label={ui.options.providerGroupInlay}>
-                      <option value="inlay_cloud">{ui.options.wordSenseInlayLabel}</option>
-                    </optgroup>
-                    <optgroup label={ui.options.providerGroupDecision}>
-                      <option value="gemini_decision">{ui.options.geminiDecisionLabel}</option>
-                      <option value="system_one">{ui.options.systemOneLabel}</option>
-                    </optgroup>
-                    <optgroup label={ui.options.providerGroupLlm}>
-                      {#each LLM_ORDER as provider (provider)}
-                        <option value={provider}>{llmLabel(provider)}</option>
-                      {/each}
-                    </optgroup>
-                  </select>
-                  <p class="hint">{wordSenseHint(settings.wordSenseProvider)}</p>
-                </div>
-
-                {#if settings.wordSenseProvider !== 'inlay_cloud'}
-                  {#if settings.wordSenseProvider === 'system_one'}
-                    <div class="field">
-                      <label for="system-one-url">{ui.options.systemOneUrlLabel}</label>
-                      <input
-                        id="system-one-url"
-                        type="url"
-                        required
-                        placeholder="https://api.cloudflare.com/client/v4/accounts/…/ai/run/@cf/cloudflare/clef-flash"
-                        bind:value={settings.systemOneUrl}
-                      />
-                    </div>
-                  {/if}
-                  <div class="form-grid">
-                    {#if wordSenseSlot}
-                      {@render keyField('wordSense', wordSenseSlot)}
-                    {/if}
-                    <div class="field">
-                      <label for="word-sense-model">{ui.options.modelLabel}</label>
-                      <input
-                        id="word-sense-model"
-                        type="text"
-                        placeholder={defaultWordSenseModel(settings.wordSenseProvider)}
-                        bind:value={settings.wordSenseModel}
-                      />
-                    </div>
-                  </div>
-                  {#if wordSenseLlm}
-                    {@render baseUrlField('wordSense', wordSenseLlm)}
-                  {/if}
-                {:else if !proAccount?.signedIn}
-                  {@render freeCloudVerifyCard()}
-                {/if}
-              </section>
-
-              <section class="provider-card" aria-labelledby="translation-title">
-                <div>
-                  <h3 id="translation-title" class="provider-title">{ui.options.translationTitle}</h3>
-                  <p class="muted">{ui.options.translationDesc}</p>
-                </div>
-
-                <div class="field">
-                  <label for="translation-provider">{ui.options.providerSelectLabel}</label>
-                  <select
-                    id="translation-provider"
-                    value={settings.translationProvider}
-                    onchange={(e) => handleSelectTranslation(e.currentTarget.value)}
-                  >
-                    <optgroup label={ui.options.providerGroupInlay}>
-                      <option value="inlay_cloud">{ui.options.translationInlayLabel}</option>
-                    </optgroup>
-                    <optgroup label={ui.options.providerGroupLlm}>
-                      {#each LLM_ORDER as provider (provider)}
-                        <option value={provider}>{llmLabel(provider)}</option>
-                      {/each}
-                    </optgroup>
-                  </select>
-                  {#if translationLlm}
-                    <p class="hint">{ui.options.llmHints[translationLlm]}</p>
-                  {/if}
-                </div>
-
-                {#if translationLlm}
-                  <div class="form-grid">
-                    {@render keyField('translation', translationLlm)}
-                    <div class="field">
-                      <label for="translation-model">{ui.options.modelLabel}</label>
-                      <input
-                        id="translation-model"
-                        type="text"
-                        placeholder={defaultTranslationModel(translationLlm)}
-                        bind:value={settings.translationModel}
-                      />
-                    </div>
-                  </div>
-                  {@render baseUrlField('translation', translationLlm)}
-                {:else}
-                  <div class="pro-callout">
-                    <div class="pro-callout-head">
-                      <strong>{ui.options.proTitle}</strong>
-                      <span class="badge-chip badge-muted">{ui.options.proBadge}</span>
-                    </div>
-                    <p class="muted">{ui.options.proDesc}</p>
-                  </div>
-                {/if}
-              </section>
-            </div>
-
-            {#if providerFormError}
-              <div class="banner banner-error" role="alert">
-                <span class="inline-row">
-                  {@render icon('alert', 15)}
-                  <span>{providerFormError}</span>
-                </span>
-              </div>
-            {/if}
-
-            <div class="row-actions">
-              <button
-                type="button"
-                class="btn btn-primary"
-                disabled={savingProvider}
-                onclick={() => void handleSaveProviderSettings()}
-              >
-                {@render icon('check', 14)}
-                <span>{ui.options.saveSettingsBtn}</span>
-              </button>
-              <button
-                type="button"
-                class="btn"
-                disabled={testingProvider}
-                onclick={() => void handleTestProviders()}
-              >
-                {@render icon('refresh', 14, testingProvider ? 'spin' : '')}
-                <span>{testingProvider ? ui.options.testingBtn : ui.options.testConnectionBtn}</span>
-              </button>
-            </div>
-          </div>
-        </details>
-
-        {#if testResult}
-          <div
-            class="banner"
-            class:banner-ok={testResult.ok}
-            class:banner-error={!testResult.ok}
-            role="status"
-          >
-            <div class="test-result-body">
-              <div class="inline-row">
-                {@render icon(testResult.ok ? 'checkCircle' : 'alert', 16)}
-                <strong>
-                  {testResult.ok ? ui.options.connectedLabel : ui.options.connectionFailedLabel}
-                </strong>
-                {#if !testResult.error}
-                  <span>· {testResult.latencyMs} ms</span>
-                {/if}
-              </div>
-              {#if testResult.error}
-                <div class="test-detail">{testResult.error}</div>
-              {:else}
-                <div class="check-breakdown">
-                  {#if testResult.wordSense}
-                    <span
-                      class="check-pill"
-                      class:check-pill-ok={testResult.wordSense.status === 'ok'}
-                      class:check-pill-info={testResult.wordSense.status === 'info'}
-                    >
-                      {@render icon(pillIcon(testResult.wordSense.status), 12)}
-                      <span>{ui.options.wordSenseTitle}: {testResult.wordSense.text}</span>
-                    </span>
-                  {/if}
-                  {#if testResult.translation}
-                    <span
-                      class="check-pill"
-                      class:check-pill-ok={testResult.translation.status === 'ok'}
-                      class:check-pill-info={testResult.translation.status === 'info'}
-                    >
-                      {@render icon(pillIcon(testResult.translation.status), 12)}
-                      <span>{ui.options.translationTitle}: {testResult.translation.text}</span>
-                    </span>
-                  {/if}
-                </div>
-              {/if}
-            </div>
-          </div>
-        {/if}
-      </section>
-
-      {#if storedKeySlots.length > 0 || undoState?.kind === 'key_remove'}
-        <section class="panel panel-compact" aria-labelledby="saved-keys-title">
-          <div>
-            <h2 id="saved-keys-title" class="panel-title">{ui.options.savedKeysTitle}</h2>
-            <p class="muted">{ui.options.savedKeysDesc}</p>
-          </div>
-          {#if storedKeySlots.length > 0}
-            <ul class="saved-keys">
-              {#each storedKeySlots as slot (slot)}
-                <li class="saved-key-row">
-                  <span class="inline-row">
-                    {@render icon('key', 14)}
-                    <span>{keySlotLabel(slot)}</span>
-                    {#if inUseKeySlots.includes(slot)}
-                      <span class="badge-chip">{ui.options.keyInUseBadge}</span>
-                    {/if}
-                  </span>
-                  <button
-                    type="button"
-                    class="btn btn-sm btn-danger-outline"
-                    aria-label={ui.options.removeKeyAria(keySlotLabel(slot))}
-                    disabled={removingKeySlot !== null}
-                    onclick={() => void handleRemoveKey(slot)}
-                  >
-                    {@render icon('trash', 13)}
-                    <span>{removingKeySlot === slot ? ui.options.removingKeyBtn : ui.options.removeKeyBtn}</span>
-                  </button>
-                </li>
-              {/each}
-            </ul>
-          {/if}
-          {#if undoState?.kind === 'key_remove'}
-            <div class="toast toast-undo" role="status">
-              <span>{ui.options.removedKeyToast(keySlotLabel(undoState.slot))}</span>
-              <button type="button" class="btn btn-sm" disabled={undoing} onclick={() => void handleUndo()}>
-                {@render icon('undo', 13)}
-                <span>{undoing ? ui.options.undoingBtn : ui.options.undo}</span>
-              </button>
-            </div>
-          {/if}
-          {#if savedKeysError}
-            <div class="banner banner-error" role="alert">
-              <span class="inline-row">
-                {@render icon('alert', 15)}
-                <span>{savedKeysError}</span>
-              </span>
-            </div>
-          {/if}
-        </section>
-      {/if}
-    </div>
-
     {:else if activeTab === 'pro'}
       <div class="stack" role="tabpanel">
-        <ProOverview
-          nativeLang={settings.nativeLang}
-          targetLang={settings.targetLang}
-          paid={proAccount?.tier === 'paid'}
-          busy={proBusy || proSigningIn !== null}
-          onChoose={(plan) => void handleProStartCheckout(plan)}
-          onByok={() => void openByokSetup()}
-        >
-          {#if proCheckoutPlan}<p class="hint" role="status">{proCopy.opening}</p>{/if}
-          {#if proAwaitingCheckout}<p class="hint" role="status">{ui.options.proAfterCheckoutHint}</p>{/if}
-          {#if proError}
-            <div class="banner banner-error" role="alert">{proError}</div>
-          {/if}
-          <section class="panel panel-compact pro-account" aria-label={proCopy.account}>
-            {#if proAccount?.signedIn}
-              <h3 class="panel-title">{proCopy.account} · {proAccount.tier === 'paid' ? 'Pro' : proCopy.free}</h3>
-              {#if proAccount.tier === 'free' && (proAccount.trialImmerseLimit ?? 0) > 0}
-                {#if (proAccount.trialImmerseRemaining ?? 0) > 0}
-                  <div class="row-actions">
-                    <p class="hint">{proCopy.trialLeft(proAccount.trialImmerseRemaining ?? 0, proAccount.trialImmerseLimit ?? 0)}</p>
-                    <button type="button" class="btn btn-primary" disabled={proBusy} onclick={() => void handleTryTrial()}>{proCopy.trySentence}</button>
-                  </div>
-                {:else}
-                  <p class="hint">{proCopy.trialEmpty}</p>
-                {/if}
-              {/if}
-              {@render proSignedInAccount(proAccount)}
-            {:else}
-              <h3 class="panel-title">{proCopy.tryFree}</h3>
-              <p class="muted">{proCopy.trialIntro}</p>
-              <div class="row-actions">
-                <button type="button" class="btn btn-primary" onclick={() => openSignIn('trial')}>{proCopy.trySignIn}</button>
-              </div>
-            {/if}
-          </section>
-        </ProOverview>
+        {#if proAccount?.tier === 'paid'}
+          {@render proPaidStatus(proAccount)}
+        {:else}
+          {@render proFreePanel()}
+        {/if}
+        <ProFaq nativeLang={settings.nativeLang} />
       </div>
   {/if}
   <ProSignIn
     bind:this={signInDialog}
     nativeLang={settings.nativeLang}
     title={signInTitle}
+    planLabel={signInPlanLabel}
     bind:email={proEmailInput}
     bind:code={proCodeInput}
     codeSent={proCodeSent}
@@ -4294,45 +4432,6 @@
     color: var(--inlay-ink-soft);
   }
 
-  .ai-mode-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
-    gap: 10px;
-  }
-
-  .ai-mode-card {
-    appearance: none;
-    text-align: left;
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-    padding: 13px 15px;
-    border-radius: 12px;
-    border: 1px solid var(--inlay-border-strong);
-    background: var(--inlay-surface-subtle);
-    color: var(--inlay-ink);
-    cursor: pointer;
-    transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
-  }
-
-  .ai-mode-card:hover:not(.ai-mode-card-active) {
-    border-color: var(--inlay-cobalt);
-  }
-
-  .ai-mode-card-active {
-    border-color: var(--inlay-cobalt);
-    background: var(--inlay-cobalt-pale);
-    box-shadow: 0 0 0 1px var(--inlay-cobalt);
-  }
-
-  .ai-mode-head {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    font-size: 14px;
-    color: var(--inlay-ink);
-  }
-
   .anki-details summary {
     list-style: none;
     cursor: pointer;
@@ -4396,6 +4495,95 @@
     border: 1px solid rgba(185, 28, 28, 0.35);
     background: var(--inlay-danger-soft);
     font-size: 12.5px;
+  }
+
+  .pro-source-nudge {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 16px;
+    padding: 13px 15px;
+    border-radius: 12px;
+    border: 1px solid var(--inlay-border);
+    background: var(--inlay-surface);
+  }
+
+  .pro-source-text {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: min(240px, 100%);
+    flex: 1 1 240px;
+  }
+
+  .pro-source-text strong {
+    font-size: 14px;
+    color: var(--inlay-ink);
+  }
+
+  .pro-source-eyebrow {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--inlay-ink-soft);
+  }
+
+  .pearl {
+    display: inline-block;
+    flex-shrink: 0;
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: radial-gradient(circle at 34% 30%, #ffffff 0%, #f3eff8 28%, #d9d4e6 62%, #b9bfd3 100%);
+    box-shadow: 0 0 0 0.5px rgba(22, 24, 29, 0.14), 0 1px 1.5px rgba(22, 24, 29, 0.2);
+  }
+
+  .pro-source-active {
+    color: var(--inlay-cobalt-text);
+  }
+
+  .ai-mode-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+    gap: 10px;
+  }
+
+  .ai-mode-card {
+    appearance: none;
+    text-align: left;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 13px 15px;
+    border-radius: 12px;
+    border: 1px solid var(--inlay-border-strong);
+    background: var(--inlay-surface-subtle);
+    color: var(--inlay-ink);
+    cursor: pointer;
+    transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+  }
+
+  .ai-mode-card:hover:not(.ai-mode-card-active) {
+    border-color: var(--inlay-cobalt);
+  }
+
+  .ai-mode-card-active {
+    border-color: var(--inlay-cobalt);
+    background: var(--inlay-cobalt-pale);
+    box-shadow: 0 0 0 1px var(--inlay-cobalt);
+  }
+
+  .ai-mode-head {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 14px;
+    color: var(--inlay-ink);
   }
 
   .provider-stack {
@@ -4466,16 +4654,240 @@
     white-space: nowrap;
   }
 
-  .pro-account progress {
-    width: min(100%, 240px);
+  .text-link-danger {
+    color: var(--inlay-danger);
+  }
+
+  .text-link-btn:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
+
+  .pro-account-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 16px;
+  }
+
+  .pro-status-head {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .pro-status-icon {
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    flex-shrink: 0;
+    border-radius: 10px;
+    background: var(--inlay-cobalt-pale);
+    color: var(--inlay-cobalt-text);
+  }
+
+  .pro-status-text {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .pro-status-text .muted {
+    overflow-wrap: anywhere;
+  }
+
+  .pro-facts {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+    gap: 12px;
+    margin: 0;
+  }
+
+  .pro-facts > div {
+    padding: 12px 14px;
+    border-radius: 10px;
+    background: var(--inlay-surface-subtle);
+    border: 1px solid var(--inlay-border);
+  }
+
+  .pro-facts dt {
+    font-size: 11.5px;
+    font-weight: 650;
+    color: var(--inlay-ink-muted);
+  }
+
+  .pro-facts dd {
+    display: grid;
+    gap: 8px;
+    margin: 4px 0 0;
+    font-size: 13.5px;
+    font-weight: 600;
+  }
+
+  .pro-facts progress {
+    width: 100%;
+    height: 6px;
     accent-color: var(--inlay-cobalt);
   }
 
-  .pro-callout-head {
+  .pro-status-foot {
+    padding-top: 12px;
+    border-top: 1px solid var(--inlay-border);
+  }
+
+  .pro-strip-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 16px;
+  }
+
+  .pro-strip-who {
     display: flex;
     align-items: center;
     gap: 8px;
+    min-width: 0;
+  }
+
+  .pro-strip-email {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font-size: 13.5px;
+    font-weight: 600;
+  }
+
+  .pro-offer-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .pro-compare {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--inlay-cobalt-text);
+  }
+
+  .pro-offer-features {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-size: 13.5px;
+  }
+
+  .pro-offer-features li {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .pro-offer-features :global(svg) {
+    flex-shrink: 0;
+    color: var(--inlay-cobalt);
+  }
+
+  .pro-byok-note {
+    align-items: flex-start;
+  }
+
+  .pro-trial {
+    padding-top: 12px;
+    border-top: 1px solid var(--inlay-border);
+  }
+
+  .pro-trial .hint {
+    margin-top: 4px;
+  }
+
+  .pro-trial-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 12px;
+    font-size: 13.5px;
+  }
+
+  .source-panel {
+    gap: 0;
+  }
+
+  .source-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    list-style: none;
+    cursor: pointer;
+  }
+
+  .source-summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .source-summary:focus-visible {
+    outline: 2px solid var(--inlay-focus);
+    outline-offset: 4px;
+    border-radius: 6px;
+  }
+
+  .source-summary-text {
+    display: grid;
+    gap: 4px;
+  }
+
+  .source-summary :global(.source-chevron) {
+    flex-shrink: 0;
+    color: var(--inlay-ink-muted);
+    transition: transform 140ms ease;
+  }
+
+  .source-panel[open] .source-summary :global(.source-chevron) {
+    transform: rotate(180deg);
+  }
+
+  .source-body {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    margin-top: 16px;
+    padding-top: 16px;
+    border-top: 1px solid var(--inlay-border);
+  }
+
+  .saved-keys-block {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding-top: 14px;
+    border-top: 1px solid var(--inlay-border);
+  }
+
+  .free-verify-btn {
+    align-self: flex-start;
+    margin-top: 4px;
+  }
+
+  .free-verified {
+    margin-top: 4px;
+    color: var(--inlay-ink-soft);
+  }
+
+  .pro-awaiting {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 12px;
   }
 
   .segmented-toggle {

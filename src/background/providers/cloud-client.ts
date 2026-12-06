@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { InlayError, type ErrorAction, type ErrorCode } from '../../shared/errors.js';
+import { levelForTranslation } from '../../shared/languages.js';
 import { logger } from '../../shared/logger.js';
 import { CLOUD_SESSION_STORAGE_KEY, type StorageAreaLike } from '../../shared/settings.js';
 import {
@@ -997,7 +998,8 @@ const CloudImmerseRequestSchema = z
     target_lang: TargetLangSchema,
     gloss_lang: NativeLangSchema,
     style: TranslationStyleSchema,
-    level: ProficiencyLevelSchema,
+    // The server's level list has no `beginner`; levelForTranslation maps it to the first band.
+    level: ProficiencyLevelSchema.exclude(['beginner']),
     due_hints: z
       .array(z.string().refine((h) => codePointLength(h) <= MAX_CLOUD_IMMERSE_DUE_HINT_CHARS))
       .max(MAX_CLOUD_IMMERSE_DUE_HINTS),
@@ -1366,7 +1368,7 @@ export async function callCloudImmerse(
     target_lang: input.targetLang,
     gloss_lang: input.glossLang,
     style: input.style,
-    level: input.level,
+    level: levelForTranslation(input.targetLang, input.level),
     due_hints: input.dueHints
       .filter((h) => codePointLength(h) <= MAX_CLOUD_IMMERSE_DUE_HINT_CHARS)
       .slice(0, MAX_CLOUD_IMMERSE_DUE_HINTS),

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { InlayError } from "../../shared/errors.js";
+import { levelForTranslation } from "../../shared/languages.js";
 import type {
   ProficiencyLevel,
   SenseOption,
@@ -369,18 +370,19 @@ export async function triageSentencesForI1(
     MAX_TRIAGE_SENTENCES_PER_CALL,
   );
   const hints = (input.dueHints ?? []).slice(0, 10);
+  const level = levelForTranslation(input.targetLang, input.level);
 
   const questions: Record<string, Record<string, unknown>> = {};
   for (const s of boundedSentences) {
     questions[s.sentenceId] = {
       type: "score",
-      instructions: `Rate sentence [${s.sentenceId}] for natural i+1 ${input.targetLang} immersion fit at learner level ${input.level}.`,
+      instructions: `Rate sentence [${s.sentenceId}] for natural i+1 ${input.targetLang} immersion fit at learner level ${level}.`,
       criteria: [...I1_TRIAGE_RUBRIC_CRITERIA],
     };
   }
 
   const context = [
-    `Score candidate sentences for adaptive ${input.targetLang} immersion at learner level ${input.level}.`,
+    `Score candidate sentences for adaptive ${input.targetLang} immersion at learner level ${level}.`,
     hints.length > 0
       ? `Due review vocabulary hints: ${hints.join(", ")}`
       : "Due review vocabulary hints: none",

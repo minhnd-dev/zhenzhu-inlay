@@ -103,6 +103,22 @@ function collectOrderedBandLemmas<T extends string>(
   return [...out];
 }
 
+/** Each level band's preset words for `targetLang`, easiest first, in the pack's level order. */
+export function getPresetBands(targetLang: TargetLang): readonly (readonly string[])[] {
+  switch (targetLang) {
+    case 'zh':
+      return ZH_ORDER.map((band) => ZH_BANDS[band]);
+    case 'ja':
+      return JA_ORDER.map((band) => JA_BANDS[band]);
+    case 'ko':
+      return KO_ORDER.map((band) => KO_BANDS[band]);
+    case 'es':
+      return CEFR_ORDER.map((band) => ES_BANDS[band]);
+    case 'en':
+      return CEFR_ORDER.map((band) => EN_BANDS[band]);
+  }
+}
+
 /**
  * Returns the cumulative preset lemma list for `targetLang` up through `level`.
  */
@@ -110,7 +126,8 @@ export function getPresetLemmasUpToLevel(
   targetLang: TargetLang,
   level: ProficiencyLevel,
 ): string[] {
-  if (level === 'none') {
+  // Beginner starts with nothing known; Manual leaves known words to the learner.
+  if (level === 'none' || level === 'beginner') {
     return [];
   }
   switch (targetLang) {

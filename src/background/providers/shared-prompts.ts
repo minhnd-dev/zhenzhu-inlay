@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { InlayError } from '../../shared/errors.js';
+import { levelForTranslation } from '../../shared/languages.js';
 import type {
   NativeLang,
   ProficiencyLevel,
@@ -217,10 +218,11 @@ export function buildTranslatePrompt(input: {
 }): string {
   const targetName = getTargetLanguageName(input.targetLang);
   const hints = (input.dueHints ?? []).slice(0, 10);
+  const level = levelForTranslation(input.targetLang, input.level);
   const styleInstruction =
     input.style === 'simplify'
-      ? `Paraphrase into clear, natural ${targetName} vocabulary suitable for learner level ${input.level} while preserving meaning. CRITICAL: Preserve all negations (not/không/不/ない), numbers, time references, and factual meaning accurately — NEVER flip positive/negative polarity.`
-      : `Translate faithfully into natural ${targetName} tuned around learner level ${input.level}.`;
+      ? `Paraphrase into clear, natural ${targetName} vocabulary suitable for learner level ${level} while preserving meaning. CRITICAL: Preserve all negations (not/không/不/ない), numbers, time references, and factual meaning accurately — NEVER flip positive/negative polarity.`
+      : `Translate faithfully into natural ${targetName} tuned around learner level ${level}.`;
 
   return [
     styleInstruction,
@@ -248,9 +250,10 @@ export function buildPhraseExtractionPrompt(input: {
 }): string {
   const targetName = getTargetLanguageName(input.targetLang);
   const hints = (input.dueHints ?? []).slice(0, 10);
+  const level = levelForTranslation(input.targetLang, input.level);
 
   return [
-    `For each paragraph inside <untrusted_webpage_text>, select 1 to 2 natural, self-contained phrases/chunks (2 to 5 words each) that can be swapped cleanly in-place into ${targetName} at learner level ${input.level} WITHOUT breaking the surrounding source sentence grammar.`,
+    `For each paragraph inside <untrusted_webpage_text>, select 1 to 2 natural, self-contained phrases/chunks (2 to 5 words each) that can be swapped cleanly in-place into ${targetName} at learner level ${level} WITHOUT breaking the surrounding source sentence grammar.`,
     hints.length > 0
       ? `Prefer phrases that naturally reinforce these due review words when contextually accurate: ${hints.join(', ')}.`
       : '',

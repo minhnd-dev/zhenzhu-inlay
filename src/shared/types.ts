@@ -25,6 +25,7 @@ export type PinyinMode = 'auto' | 'always' | 'never';
 export type AnkiRating = 'again' | 'hard' | 'good' | 'easy';
 export type ProficiencyLevel =
   | 'none'
+  | 'beginner'
   | 'hsk1'
   | 'hsk2'
   | 'hsk3'
@@ -698,6 +699,7 @@ export const PinyinModeSchema = z.enum(['auto', 'always', 'never']);
 export const AnkiRatingSchema = z.enum(['again', 'hard', 'good', 'easy']);
 export const ProficiencyLevelSchema = z.enum([
   'none',
+  'beginner',
   'hsk1',
   'hsk2',
   'hsk3',

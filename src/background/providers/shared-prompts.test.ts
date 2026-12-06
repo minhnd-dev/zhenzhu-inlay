@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import {
   MAX_SENSE_DESCRIPTION_CHARS,
+  buildPhraseExtractionPrompt,
+  buildTranslatePrompt,
   buildWsdJsonPrompt,
   sanitizeSenseDescription,
   sanitizeUntrustedWebpageText,
@@ -69,3 +71,15 @@ describe('sanitizeSenseDescription', () => {
   });
 });
 
+
+describe('learner level in prompts', () => {
+  it('describes a beginner by the first exam band, as Inlay Cloud does', () => {
+    const translate = buildTranslatePrompt({
+      sourceLang: 'en', targetLang: 'zh', style: 'literal', level: 'beginner', sentences: [],
+    });
+    const phrases = buildPhraseExtractionPrompt({ sourceLang: 'en', targetLang: 'ja', level: 'beginner', blocks: [] });
+    expect(translate).toContain('learner level hsk1');
+    expect(phrases).toContain('learner level jlpt_n5');
+    expect(`${translate}${phrases}`).not.toContain('beginner');
+  });
+});

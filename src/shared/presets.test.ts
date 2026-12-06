@@ -9,6 +9,7 @@ import {
 describe('presets', () => {
   it('loads real cumulative HSK 1-6 wordlists with > 5,000 words at hsk6 and everyday basics at hsk1-4', () => {
     expect(getPresetLemmasUpToLevel('zh', 'none')).toEqual([]);
+    expect(getPresetLemmasUpToLevel('zh', 'beginner')).toEqual([]);
 
     const hsk1 = getPresetLemmasUpToLevel('zh', 'hsk1');
     const hsk2 = getPresetLemmasUpToLevel('zh', 'hsk2');

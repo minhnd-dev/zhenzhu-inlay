@@ -15,6 +15,7 @@
   import {
     BYOK_PROVIDER_PRESETS,
     CLOUD_SESSION_STORAGE_KEY,
+    deepModesNeedPro,
     DEFAULT_SETTINGS,
     getSettings,
     isHostDisabled,
@@ -119,25 +120,48 @@
   });
   const trialRemaining = $derived(dashboard?.trialImmerseRemaining ?? 0);
   const showManagedFreeNotice = $derived(isLockedDepth(offeredDepth ?? settings.depth));
+  /** Signed-out readers may still have the one-time Sentence trial; the server decides on sign-in. */
+  const canOfferTrial = $derived(
+    (offeredDepth ?? settings.depth) === 3 && dashboard?.trialImmerseRemaining === undefined,
+  );
 
+  /** Unknown until the dashboard loads: the background still refuses a locked depth on its own. */
   function isLockedDepth(depth: ImmersionDepth): boolean {
-    return settings.translationProvider === 'inlay_cloud' && dashboard?.cloudTier !== 'paid' &&
+    return dashboard !== null && deepModesNeedPro(settings) && dashboard.cloudTier !== 'paid' &&
       (depth === 4 || (depth === 3 && trialRemaining === 0));
   }
 
+  const depthButtons: HTMLButtonElement[] = [];
+
+  /** Closing the gate removes the focused button, so focus goes back to the depth that opened it. */
+  function closeProGate(): void {
+    const depth = offeredDepth;
+    offeredDepth = null;
+    if (depth !== null) depthButtons[depth]?.focus();
+  }
+
   const levelBadgeText = $derived(
-    formatLevelBadge(settings.targetLang, settings.level, ui.popup.customLevel),
+    formatLevelBadge(settings.targetLang, settings.level, ui.popup.customLevel, ui.options.beginnerPresetLabel),
   );
-  const onboardPresets = $derived(getProficiencyLevels(onboardTarget));
+  const onboardPresets = $derived([
+    { value: 'beginner' as ProficiencyLevel, label: ui.options.beginnerPresetLabel },
+    ...getProficiencyLevels(onboardTarget),
+  ]);
   /** Quick setup keys the translation LLM already chosen, else Gemini. */
   const onboardLlm = $derived<LlmProvider>(
     settings.translationProvider === 'inlay_cloud' ? 'gemini' : settings.translationProvider,
   );
   const onboardByokPreset = $derived(BYOK_PROVIDER_PRESETS[onboardLlm]);
 
-  function formatLevelBadge(lang: TargetLang, lvl: ProficiencyLevel, customLabel: string): string {
+  function formatLevelBadge(
+    lang: TargetLang,
+    lvl: ProficiencyLevel,
+    customLabel: string,
+    beginnerLabel: string,
+  ): string {
     const langTag = targetLangShortTag(lang);
     if (lvl === 'none') return `${langTag} · ${customLabel}`;
+    if (lvl === 'beginner') return `${langTag} · ${beginnerLabel}`;
     return `${langTag} · ${lvl.toUpperCase().replace('_', ' ')}`;
   }
 
@@ -338,7 +362,10 @@
     void chrome.runtime.openOptionsPage();
   }
 
-  function openSettingsTab(hash: 'pro' | 'ai-byok'): void {
+  /** `trial` and `upgrade-*` ask the settings page to start that step as soon as it opens. */
+  type SettingsHash = 'pro' | 'ai-byok' | 'trial' | 'upgrade-annual' | 'upgrade-monthly';
+
+  function openSettingsTab(hash: SettingsHash): void {
     const url = chrome.runtime.getURL(`options.html#${hash}`);
     void chrome.tabs.create({ url });
   }
@@ -366,7 +393,7 @@
 
   function handleOnboardTargetChange(lang: TargetLang): void {
     onboardTarget = lang;
-    onboardLevel = defaultLevelForTarget(lang);
+    if (onboardLevel !== 'beginner') onboardLevel = defaultLevelForTarget(lang);
   }
 
   async function completeOnboarding(event: SubmitEvent): Promise<void> {
@@ -502,6 +529,7 @@
             <button
               type="button"
               class="seg-btn"
+              class:seg-wide={preset.value === 'beginner'}
               class:seg-active={onboardLevel === preset.value}
               onclick={() => (onboardLevel = preset.value)}
             >
@@ -677,24 +705,60 @@
             aria-checked={settings.depth === step}
             title={ui.popup.depths[step].desc}
             class="depth-step"
+            bind:this={depthButtons[step]}
             class:depth-active={settings.depth === step}
+            class:depth-offered={offeredDepth === step}
             onclick={() => void setDepth(step)}
           >
             <span class="depth-name">{ui.popup.depths[step].short}</span>
-            {#if isLockedDepth(step)}<span class="depth-pro">Pro</span>{/if}
+            {#if isLockedDepth(step)}
+              <span class="pearl depth-pearl" aria-hidden="true"></span>
+              <span class="sr-only">{proCopy.optionNeedsPro}</span>
+            {/if}
           </button>
         {/each}
       </div>
 
+      <p class="sr-only" role="status">{showManagedFreeNotice ? proCopy.gateTitle : ''}</p>
       {#if showManagedFreeNotice}
-        <div class="callout-info" aria-live="polite">
-          <span>{proCopy.popupPitch}</span>
-          <div class="upgrade-actions">
-            <button type="button" class="mini-btn mini-btn-accent" onclick={() => openSettingsTab('pro')}>
-              {proCopy.unlock}
+        <div class="pro-gate" role="region" aria-labelledby="pro-gate-title">
+          <div class="pro-gate-head">
+            <span class="pro-gate-eyebrow"><span class="pearl" aria-hidden="true"></span>Inlay Pro</span>
+            {#if offeredDepth !== null}
+              <button
+                type="button"
+                class="pro-gate-close"
+                aria-label={proCopy.close}
+                onclick={closeProGate}
+              >
+                {@render icon('x', 12)}
+              </button>
+            {/if}
+          </div>
+          <strong id="pro-gate-title" class="pro-gate-title">{proCopy.gateHeadline}</strong>
+          <p class="pro-gate-body">{proCopy.gateBody}</p>
+          {#if canOfferTrial}
+            <button type="button" class="pro-gate-cta" onclick={() => openSettingsTab('trial')}>
+              {proCopy.tryFree}
             </button>
-            <button type="button" class="mini-btn" onclick={() => openSettingsTab('ai-byok')}>
-              {proCopy.useKey}
+          {:else}
+            <button type="button" class="pro-gate-cta" onclick={() => openSettingsTab('upgrade-annual')}>
+              {proCopy.upgradeAnnual}
+            </button>
+          {/if}
+          <div class="pro-gate-meta">
+            {#if canOfferTrial}
+              <button type="button" class="pro-gate-link" onclick={() => openSettingsTab('upgrade-annual')}>
+                {proCopy.upgradeAnnual}
+              </button>
+            {:else}
+              <button type="button" class="pro-gate-link" onclick={() => openSettingsTab('upgrade-monthly')}>
+                {proCopy.upgradeMonthly}
+              </button>
+            {/if}
+            <span aria-hidden="true">·</span>
+            <button type="button" class="pro-gate-link" onclick={() => openSettingsTab('ai-byok')}>
+              {proCopy.gateKey}
             </button>
           </div>
         </div>
@@ -799,7 +863,7 @@
         {/if}
         {#if usesInlayCloud(settings) && dashboard?.cloudTier !== 'paid'}
           <button type="button" class="pro-pill" onclick={() => openSettingsTab('pro')}>
-            {ui.popup.proPill}
+            <span class="pearl" aria-hidden="true"></span><span>{ui.popup.proPill}</span>
           </button>
         {/if}
       </div>
@@ -852,6 +916,10 @@
     --inlay-amber-text: var(--ochre-ink);
     --inlay-amber-soft: var(--ochre-pale);
     --inlay-focus: var(--cobalt);
+    --pro-card: #fcfcfd;
+    --pro-nacre: linear-gradient(125deg, #d9cff2 0%, #c9def6 32%, #f2dccd 64%, #cfe8dc 100%);
+    --pro-cta: #16181d;
+    --pro-cta-ink: #ffffff;
     color-scheme: light dark;
   }
 
@@ -873,6 +941,10 @@
       --inlay-amber-text: #ffc466;
       --inlay-amber-soft: rgba(255, 196, 102, 0.14);
       --inlay-focus: #60a5fa;
+      --pro-card: #1e2330;
+      --pro-nacre: linear-gradient(125deg, #5d5480 0%, #3f5a7e 32%, #7a5f50 64%, #3f6a5a 100%);
+      --pro-cta: #f3f5f8;
+      --pro-cta-ink: #12151d;
     }
   }
 
@@ -1075,6 +1147,7 @@
   }
 
   .depth-step {
+    position: relative;
     appearance: none;
     display: flex;
     align-items: center;
@@ -1104,21 +1177,163 @@
     white-space: nowrap;
   }
 
-  .depth-pro { font-size: 9px; font-weight: 650; color: var(--inlay-cobalt-text); }
+  .depth-offered:not(.depth-active) {
+    background: var(--inlay-surface);
+    color: var(--inlay-ink);
+    box-shadow: 0 1px 2px rgba(22, 24, 29, 0.08), 0 0 0 1px var(--inlay-border);
+  }
 
-  .upgrade-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+  /* Zhenzhu means pearl: a small pearl marks what Pro adds, without crowding the labels. */
+  .pearl {
+    display: inline-block;
+    flex-shrink: 0;
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: radial-gradient(circle at 34% 30%, #ffffff 0%, #f3eff8 28%, #d9d4e6 62%, #b9bfd3 100%);
+    box-shadow: 0 0 0 0.5px rgba(22, 24, 29, 0.14), 0 1px 1.5px rgba(22, 24, 29, 0.2);
+  }
 
-  .callout-info {
+  .depth-pearl {
+    position: absolute;
+    top: 3px;
+    right: 3px;
+    width: 5px;
+    height: 5px;
+  }
+
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  /* Quiet by design: a nacre hairline and a serif headline carry the premium feel, not colour. */
+  .pro-gate {
     display: flex;
     flex-direction: column;
-    align-items: flex-start;
-    gap: 7px;
-    padding: 9px 10px;
-    border-radius: 10px;
-    background: var(--inlay-amber-soft);
-    border: 1px solid rgba(181, 105, 16, 0.3);
+    gap: 4px;
+    margin: 2px 0;
+    padding: 14px 16px 12px;
+    border: 1px solid transparent;
+    border-radius: 14px;
+    background:
+      linear-gradient(var(--pro-card), var(--pro-card)) padding-box,
+      var(--pro-nacre) border-box;
+    box-shadow: 0 6px 20px -12px rgba(22, 24, 29, 0.25);
     color: var(--inlay-ink);
+  }
+
+  .pro-gate-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 18px;
+  }
+
+  .pro-gate-eyebrow {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--inlay-ink-muted);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+  }
+
+  .pro-gate-title {
+    margin-top: 2px;
+    font-family: ui-serif, "New York", "Songti SC", "Noto Serif CJK SC", Georgia, serif;
+    font-size: 18px;
+    font-weight: 600;
+    line-height: 1.25;
+    letter-spacing: -0.01em;
+    text-wrap: balance;
+  }
+
+  .pro-gate-body {
+    margin: 0 0 8px;
     font-size: 12px;
+    line-height: 1.5;
+    color: var(--inlay-ink-muted);
+  }
+
+  .pro-gate-cta {
+    appearance: none;
+    width: 100%;
+    padding: 9px 14px;
+    border: none;
+    border-radius: 999px;
+    background: var(--pro-cta);
+    color: var(--pro-cta-ink);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: opacity 140ms ease;
+  }
+
+  .pro-gate-cta:hover {
+    opacity: 0.88;
+  }
+
+  .pro-gate-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 2px 8px;
+    margin-top: 6px;
+    color: var(--inlay-ink-muted);
+    font-size: 11.5px;
+  }
+
+  .pro-gate-link {
+    appearance: none;
+    padding: 2px 0;
+    border: none;
+    background: none;
+    color: var(--inlay-ink-soft);
+    font: inherit;
+    font-weight: 500;
+    cursor: pointer;
+    text-decoration: underline;
+    text-decoration-color: transparent;
+    text-underline-offset: 3px;
+    transition: text-decoration-color 140ms ease;
+  }
+
+  .pro-gate-link:hover {
+    text-decoration-color: currentColor;
+  }
+
+  .pro-gate-close {
+    appearance: none;
+    display: inline-flex;
+    padding: 4px;
+    margin: -4px -6px -4px 0;
+    border: none;
+    border-radius: 6px;
+    background: none;
+    color: var(--inlay-ink-muted);
+    cursor: pointer;
+  }
+
+  .pro-gate-close:hover {
+    background: var(--inlay-surface-subtle);
+    color: var(--inlay-ink);
+  }
+
+  .pro-gate button:focus-visible {
+    outline: 2px solid var(--inlay-focus);
+    outline-offset: 2px;
   }
 
   .sub-section {
@@ -1132,6 +1347,10 @@
   .seg-grid {
     display: grid;
     gap: 5px;
+  }
+
+  .seg-wide {
+    grid-column: 1 / -1;
   }
 
   .two-col {
@@ -1337,19 +1556,24 @@
 
   .pro-pill {
     appearance: none;
-    border: 1px solid rgba(35, 98, 209, 0.28);
-    background: var(--inlay-cobalt-pale);
-    color: var(--inlay-cobalt-text);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border: 1px solid transparent;
+    background:
+      linear-gradient(var(--inlay-surface), var(--inlay-surface)) padding-box,
+      var(--pro-nacre) border-box;
+    color: var(--inlay-ink-soft);
     border-radius: 999px;
-    padding: 2px 9px;
+    padding: 2px 10px 2px 8px;
     font-size: 11.5px;
-    font-weight: 700;
+    font-weight: 600;
     cursor: pointer;
     white-space: nowrap;
   }
 
   .pro-pill:hover {
-    border-color: var(--inlay-cobalt-text);
+    color: var(--inlay-ink);
   }
 
   .link-btn {

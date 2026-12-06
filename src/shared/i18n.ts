@@ -94,7 +94,6 @@ export interface PopupCopy {
   immersionDepth: string;
   changeTargetOrLevel: string;
   depths: Record<ImmersionDepth, { label: string; short: string; desc: string }>;
-  managedFreeCallout: string;
   openSettings: string;
   verifyHumanBtn: string;
   viewProBtn: string;
@@ -121,12 +120,12 @@ export interface OptionsCopy {
   tabs: {
     general: string;
     vocab: string;
-    ai: string;
   };
   undo: string;
   undoingBtn: string;
   loadingState: string;
   nonePresetLabel: string;
+  beginnerPresetLabel: string;
   loadError: string;
   validationSaveError: string;
   // General tab
@@ -299,15 +298,12 @@ export interface OptionsCopy {
   ankiDisabledToast: string;
   ankiSyncedStatus: (pulledKnown: number, pulledDue: number, pushedNotes: number) => string;
   ankiUnreachableStatus: string;
-  // AI tab
-  aiProviderTitle: string;
-  aiProviderDesc: string;
+  // Translation source (Plan & account tab)
   aiModeAria: string;
   aiModeCloudTitle: string;
   aiModeCloudDesc: string;
   aiModeByokTitle: string;
   aiModeByokDesc: string;
-  aiSplitAdvancedSummary: string;
   aiCloudSavedToast: string;
   providerSavedToast: string;
   providerSaveFailed: string;
@@ -337,29 +333,15 @@ export interface OptionsCopy {
   customLlmLabel: string;
   wordSenseHints: Record<'inlay_cloud' | 'gemini_decision' | 'system_one', string>;
   llmHints: Record<LlmProvider, string>;
-  proTitle: string;
-  proBadge: string;
-  proFreeBadge: string;
   proDesc: string;
-  proHighlights: readonly [string, string, string];
-  proStep1Hint: string;
-  proStep2Hint: string;
-  freeCloudTitle: string;
-  freeCloudDesc: string;
   freeCloudVerifiedBadge: string;
-  freeCloudUnverifiedBadge: string;
   freeCloudVerifyBtn: string;
   freeCloudVerifyingBtn: string;
   freeCloudWaitingHint: string;
   freeCloudVerifiedToast: string;
-  proUpgradeMonthly: string;
-  proUpgradeAnnual: string;
   proEmailLabel: string;
   proEmailPlaceholder: string;
-  proSendCodeBtn: string;
-  proCodeSentHint: (mins: number) => string;
   proCodeLabel: string;
-  proCodePlaceholder: string;
   proVerifyCodeBtn: string;
   proManageBillingBtn: string;
   proSignOutBtn: string;
@@ -370,10 +352,8 @@ export interface OptionsCopy {
   proQuotaSummary: (remaining: number, limit: number) => string;
   proRenewsOn: (date: string) => string;
   proCancelsOn: (date: string) => string;
-  proSignedInFreeHint: string;
   proSignedOutToast: string;
   proDeletedToast: string;
-  proSignInIntro: string;
   proResendCodeBtn: string;
   proRefreshBtn: string;
   proAfterCheckoutHint: string;
@@ -574,8 +554,6 @@ const EN_COPY: UiCopy = {
         desc: 'Full graded paragraph flow with i+1 scaffolding.',
       },
     },
-    managedFreeCallout:
-      'Sentence and Paragraph modes require Inlay Pro ($4.99/mo or $39/yr) or your own API key (BYOK).',
     openSettings: 'Open Settings',
     verifyHumanBtn: 'Verify human',
     viewProBtn: 'View Inlay Pro',
@@ -614,12 +592,12 @@ const EN_COPY: UiCopy = {
     tabs: {
       general: 'General',
       vocab: 'Vocabulary',
-      ai: 'AI',
     },
     undo: 'Undo',
     undoingBtn: 'Restoring…',
     loadingState: 'Loading settings and local vocabulary…',
     nonePresetLabel: 'Manual',
+    beginnerPresetLabel: 'Beginner',
     loadError: 'Failed to load extension state.',
     validationSaveError: 'Validation failed while saving settings. Please check your inputs.',
     learningProfileTitle: 'Learning Profile',
@@ -645,6 +623,7 @@ const EN_COPY: UiCopy = {
     proficiencyLevelLabel: 'Proficiency level',
     proficiencyLevelAria: 'Proficiency level',
     levelDesc: (level, targetLang) => {
+      if (level === 'beginner') return 'Starting from zero: no words are marked known, and Inlay shows the most basic words first.';
       if (level === 'none') {
         return 'No preset applied — manage your known words manually in Vocabulary.';
       }
@@ -864,16 +843,12 @@ const EN_COPY: UiCopy = {
       `Synced: +${pulledKnown} known, ${pulledDue} due, ${pushedNotes} notes pushed.`,
     ankiUnreachableStatus:
       'Anki Desktop unreachable on 127.0.0.1:8765. Items remain queued locally.',
-    aiProviderTitle: 'AI Engine',
-    aiProviderDesc:
-      'Use Inlay Cloud with zero setup, or bring one API key for all immersion modes.',
     aiModeAria: 'AI setup mode',
     aiModeCloudTitle: 'Inlay Cloud',
     aiModeCloudDesc: 'Zero setup. Free for Word mode; Inlay Pro for Sentence & Paragraph.',
     aiModeByokTitle: 'Your own API key',
     aiModeByokDesc:
-      'Use one API key (DeepSeek, Gemini, OpenAI, OpenRouter, Claude, or Custom) for all modes.',
-    aiSplitAdvancedSummary: 'Advanced: Use different providers for Word sense and Translation',
+      'DeepSeek, Gemini, OpenAI, OpenRouter, Claude or Custom. One key for everything, or a different one for word meanings and sentences.',
     aiCloudSavedToast: 'Switched to Inlay Cloud.',
     providerSavedToast: 'AI provider settings saved.',
     providerSaveFailed:
@@ -920,34 +895,15 @@ const EN_COPY: UiCopy = {
       custom:
         'Works with Ollama, LM Studio, Groq, Together, vLLM, or any /v1/chat/completions endpoint.',
     },
-    proTitle: 'Inlay Pro',
-    proBadge: 'Active',
-    proFreeBadge: '$4.99/mo · $39/yr',
     proDesc: 'Unlock cloud Sentence i+1 & Paragraph immersion with zero API key setup (up to 5 browsers).',
-    proHighlights: [
-      'Sentence i+1 & Paragraph cloud immersion (up to 1,200 sentences/day)',
-      'Zero API keys needed — works across up to 5 browsers',
-      'Word mode stays free with no account (or use your own API key anytime)',
-    ],
-    proStep1Hint: '1. Enter your email for a 6-digit login code (no password needed).',
-    proStep2Hint:
-      '2. Once signed in, pick Monthly ($4.99/mo) or Annual ($39/yr · Save 35%) — or an existing Pro plan activates automatically.',
-    freeCloudTitle: 'Free Cloud · Word mode',
-    freeCloudDesc: 'No account needed. Quick human check unlocks up to 100 word lookups/day.',
     freeCloudVerifiedBadge: 'Verified',
-    freeCloudUnverifiedBadge: 'Verification needed',
     freeCloudVerifyBtn: 'Verify human (free)',
     freeCloudVerifyingBtn: 'Waiting for verification…',
     freeCloudWaitingHint: 'Complete the check in the opened tab — it will close automatically.',
     freeCloudVerifiedToast: 'Human verification complete — Inlay Free Cloud is ready.',
-    proUpgradeMonthly: 'Upgrade Monthly ($4.99/mo)',
-    proUpgradeAnnual: 'Annual ($39/yr · Save 35%)',
     proEmailLabel: 'Email',
     proEmailPlaceholder: 'you@example.com',
-    proSendCodeBtn: 'Send 6-digit code',
-    proCodeSentHint: (mins) => `We sent a 6-digit code to your email (expires in ${mins} min).`,
     proCodeLabel: '6-digit verification code',
-    proCodePlaceholder: '123456',
     proVerifyCodeBtn: 'Verify & sign in',
     proManageBillingBtn: 'Manage billing',
     proSignOutBtn: 'Sign out',
@@ -958,10 +914,8 @@ const EN_COPY: UiCopy = {
     proQuotaSummary: (remaining, limit) => `Sentence translations left today: ${remaining} of ${limit}`,
     proRenewsOn: (date) => `Renews ${date}`,
     proCancelsOn: (date) => `Cancels ${date} (access active until end of period)`,
-    proSignedInFreeHint: "You're on the Free plan. Choose a plan to turn on Sentence and Paragraph translation.",
     proSignedOutToast: 'Signed out of Inlay Pro on this browser.',
     proDeletedToast: 'Your Inlay Cloud account has been deleted.',
-    proSignInIntro: 'Sign in with your email to choose a plan, or to use a plan you already bought on this browser.',
     proResendCodeBtn: 'Send a new code',
     proRefreshBtn: 'Refresh',
     proAfterCheckoutHint: "Finished paying? Pro turns on by itself within a minute. Press Refresh if it hasn't yet.",
@@ -992,7 +946,7 @@ const EN_COPY: UiCopy = {
     customBaseUrlHint:
       'For local Ollama (e.g. http://localhost:11434/v1) or custom HTTPS gateways; host permission is requested on Test or Save.',
     customBaseUrlRequired: 'The custom provider needs its base URL.',
-    advancedSummary: 'Advanced',
+    advancedSummary: 'Change API address',
     providerBaseUrlLabel: 'Provider Base URL',
     systemOneUrlLabel: 'Decisions endpoint URL',
     systemOneIncomplete:
@@ -1211,8 +1165,6 @@ const VI_COPY: UiCopy = {
         desc: 'Dịch toàn đoạn theo cấp độ với gợi ý i+1.',
       },
     },
-    managedFreeCallout:
-      'Cấp độ Câu i+1 và Đoạn văn cần Inlay Pro ($4.99/th hoặc $39/năm) hoặc API key riêng (BYOK).',
     openSettings: 'Mở Cài đặt',
     verifyHumanBtn: 'Xác minh',
     viewProBtn: 'Xem Inlay Pro',
@@ -1255,12 +1207,12 @@ const VI_COPY: UiCopy = {
     tabs: {
       general: 'Chung',
       vocab: 'Từ vựng',
-      ai: 'AI',
     },
     undo: 'Hoàn tác',
     undoingBtn: 'Đang hoàn tác…',
     loadingState: 'Đang tải cài đặt và từ vựng cục bộ…',
     nonePresetLabel: 'Thủ công',
+    beginnerPresetLabel: 'Mới bắt đầu',
     loadError: 'Không thể tải trạng thái tiện ích.',
     validationSaveError: 'Dữ liệu cài đặt chưa hợp lệ. Vui lòng kiểm tra lại.',
     learningProfileTitle: 'Hồ sơ học tập',
@@ -1286,6 +1238,7 @@ const VI_COPY: UiCopy = {
     proficiencyLevelLabel: 'Trình độ hiện tại',
     proficiencyLevelAria: 'Trình độ hiện tại',
     levelDesc: (level, targetLang) => {
+      if (level === 'beginner') return 'Bắt đầu từ con số 0: chưa từ nào được coi là đã biết, Inlay hiện các từ cơ bản nhất trước.';
       if (level === 'none') {
         return 'Không dùng bộ mẫu — bạn tự quản lý từ đã biết trong mục Từ vựng.';
       }
@@ -1506,16 +1459,12 @@ const VI_COPY: UiCopy = {
       `Đã đồng bộ: +${pulledKnown} đã biết, ${pulledDue} cần ôn, đẩy lên ${pushedNotes} thẻ.`,
     ankiUnreachableStatus:
       'Không kết nối được Anki Desktop tại 127.0.0.1:8765. Dữ liệu vẫn nằm trong hàng đợi cục bộ.',
-    aiProviderTitle: 'Bộ máy AI',
-    aiProviderDesc:
-      'Dùng ngay Inlay Cloud không cần cấu hình, hoặc nhập 1 API key riêng cho mọi chế độ.',
     aiModeAria: 'Chế độ cấu hình AI',
     aiModeCloudTitle: 'Inlay Cloud',
     aiModeCloudDesc: 'Không cần cấu hình. Miễn phí cho chế độ Từ; Inlay Pro cho Câu & Đoạn.',
     aiModeByokTitle: 'Dùng API key riêng',
     aiModeByokDesc:
-      'Dùng 1 API key (DeepSeek, Gemini, OpenAI, OpenRouter, Claude hoặc Custom) cho mọi chế độ.',
-    aiSplitAdvancedSummary: 'Nâng cao: Tách riêng provider cho Nghĩa từ và Dịch câu',
+      'DeepSeek, Gemini, OpenAI, OpenRouter, Claude hoặc Custom. Dùng chung một key, hoặc chọn riêng cho nghĩa từ và dịch câu.',
     aiCloudSavedToast: 'Đã chuyển sang Inlay Cloud.',
     providerSavedToast: 'Đã lưu cài đặt AI.',
     providerSaveFailed:
@@ -1562,34 +1511,15 @@ const VI_COPY: UiCopy = {
       custom:
         'Tương thích Ollama, LM Studio, Groq, Together, vLLM hoặc bất kỳ endpoint /v1/chat/completions nào.',
     },
-    proTitle: 'Inlay Pro',
-    proBadge: 'Đang hoạt động',
-    proFreeBadge: '$4.99/th · $39/năm',
     proDesc: 'Mở khóa Câu i+1 & Đoạn văn trên cloud không cần tự cấu hình API key (tối đa 5 trình duyệt).',
-    proHighlights: [
-      'Dịch Câu i+1 & Đoạn văn trên cloud (tối đa 1.200 câu/ngày)',
-      'Không cần tự cấu hình API key — dùng tối đa 5 trình duyệt',
-      'Chế độ Từ vẫn miễn phí không cần tài khoản (hoặc dùng API key riêng bất kỳ lúc nào)',
-    ],
-    proStep1Hint: '1. Nhập email để nhận mã đăng nhập 6 số (không cần mật khẩu).',
-    proStep2Hint:
-      '2. Sau khi đăng nhập, chọn gói Tháng ($4.99/th) hoặc Năm ($39/năm · Tiết kiệm 35%) — hoặc gói Pro đã mua sẽ tự kích hoạt.',
-    freeCloudTitle: 'Free Cloud · Chế độ Từ',
-    freeCloudDesc: 'Không cần tài khoản. Xác minh 1 chạm để mở miễn phí tối đa 100 lượt tra từ/ngày.',
     freeCloudVerifiedBadge: 'Đã xác minh',
-    freeCloudUnverifiedBadge: 'Cần xác minh',
     freeCloudVerifyBtn: 'Xác minh (miễn phí)',
     freeCloudVerifyingBtn: 'Đang chờ xác minh…',
     freeCloudWaitingHint: 'Hoàn tất tích xác minh ở tab vừa mở — tab sẽ tự đóng khi xong.',
     freeCloudVerifiedToast: 'Xác minh thành công — Inlay Free Cloud đã sẵn sàng.',
-    proUpgradeMonthly: 'Nâng cấp gói Tháng ($4.99/th)',
-    proUpgradeAnnual: 'Gói Năm ($39/năm · Tiết kiệm 35%)',
     proEmailLabel: 'Email',
     proEmailPlaceholder: 'you@example.com',
-    proSendCodeBtn: 'Gửi mã 6 số',
-    proCodeSentHint: (mins) => `Đã gửi mã 6 số tới email của bạn (hết hạn sau ${mins} phút).`,
     proCodeLabel: 'Mã xác thực 6 số',
-    proCodePlaceholder: '123456',
     proVerifyCodeBtn: 'Xác thực & đăng nhập',
     proManageBillingBtn: 'Quản lý thanh toán',
     proSignOutBtn: 'Đăng xuất',
@@ -1600,10 +1530,8 @@ const VI_COPY: UiCopy = {
     proQuotaSummary: (remaining, limit) => `Lượt dịch câu còn lại hôm nay: ${remaining}/${limit}`,
     proRenewsOn: (date) => `Gia hạn ngày ${date}`,
     proCancelsOn: (date) => `Đã hủy gia hạn (vẫn dùng đến ${date})`,
-    proSignedInFreeHint: 'Bạn đang dùng gói Miễn phí. Chọn một gói để bật dịch Câu và Đoạn văn.',
     proSignedOutToast: 'Đã đăng xuất Inlay Pro khỏi trình duyệt này.',
     proDeletedToast: 'Đã xóa vĩnh viễn tài khoản Inlay Cloud.',
-    proSignInIntro: 'Đăng nhập bằng email để chọn gói, hoặc để dùng gói bạn đã mua trên trình duyệt này.',
     proResendCodeBtn: 'Gửi mã mới',
     proRefreshBtn: 'Làm mới',
     proAfterCheckoutHint: 'Đã thanh toán xong? Pro sẽ tự bật trong khoảng một phút. Bấm Làm mới nếu chưa thấy.',
@@ -1634,7 +1562,7 @@ const VI_COPY: UiCopy = {
     customBaseUrlHint:
       'Dùng cho Ollama cục bộ (VD: http://localhost:11434/v1) hoặc cổng HTTPS riêng; quyền truy cập sẽ được hỏi khi Kiểm tra hoặc Lưu.',
     customBaseUrlRequired: 'Nhà cung cấp tùy chỉnh cần Base URL.',
-    advancedSummary: 'Nâng cao',
+    advancedSummary: 'Đổi địa chỉ API',
     providerBaseUrlLabel: 'Base URL nhà cung cấp',
     systemOneUrlLabel: 'URL endpoint decisions',
     systemOneIncomplete:

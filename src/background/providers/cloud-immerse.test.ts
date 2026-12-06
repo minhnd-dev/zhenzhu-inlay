@@ -46,6 +46,22 @@ describe("callCloudImmerse & fault injection", () => {
     });
   });
 
+  it("sends a beginner as the first exam band, which the server's level list accepts", async () => {
+    let body: Record<string, unknown> = {};
+    const fetchFn = vi.fn<typeof fetch>(async (_url, init) => {
+      body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      return new Response(
+        JSON.stringify({
+          results: [{ id: "b0_s0", translated: "她点咖啡。", tokens: [] }],
+          quota: { immerse_remaining: 1, immerse_limit: 2, resets_at: "2026-12-04T00:00:00Z" },
+        }),
+        { status: 200 },
+      );
+    });
+    await callCloudImmerse({ ...baseInput, level: "beginner" }, { fetchFn });
+    expect(body.level).toBe("hsk1");
+  });
+
   it.each([
     ["an id the server rejects", [{ sentenceId: "b0 s0", text: "x" }]],
     [

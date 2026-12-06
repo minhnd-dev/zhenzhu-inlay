@@ -1,3 +1,4 @@
+import { getPresetBands } from '../shared/presets.js';
 import { describe, expect, it } from 'vitest';
 import type { DueCardEntry, SpanReplacement, WordLexiconEntry } from '../shared/types.js';
 import { createInitialFsrsCard } from './fsrs.js';
@@ -7,6 +8,7 @@ import {
   eligibleTargetLemmas,
   isStoredWordBlockUsable,
   lemmaTier,
+  firstUnfinishedBand,
   maxTargetBandForLevel,
   planWordBlock,
   refreshReplacementsWithDueAndKnown,
@@ -413,9 +415,31 @@ describe('isStoredWordBlockUsable', () => {
 });
 
 describe('maxTargetBandForLevel', () => {
-  it('maps none to 0 and shifts learner level to inclusive i+1 band index', () => {
-    expect(maxTargetBandForLevel('ja', 'none')).toBe(0);
-    expect(maxTargetBandForLevel('ja', 'jlpt_n5')).toBe(1);
-    expect(maxTargetBandForLevel('ja', 'jlpt_n1')).toBe(4);
+  const nothingKnown = new Set<string>();
+
+  it('caps a beginner at the first band, leaves Manual uncapped, and shifts levels to i+1', () => {
+    expect(maxTargetBandForLevel('ja', 'beginner', [], nothingKnown)).toBe(0);
+    expect(maxTargetBandForLevel('zh', 'beginner', [], nothingKnown)).toBe(0);
+    expect(maxTargetBandForLevel('ja', 'none', [], nothingKnown)).toBeUndefined();
+    expect(maxTargetBandForLevel('ja', 'jlpt_n5', [], nothingKnown)).toBe(1);
+    expect(maxTargetBandForLevel('ja', 'jlpt_n1', [], nothingKnown)).toBe(4);
+  });
+
+  it('opens the next band once a beginner knows most of the current one', () => {
+    const bands = getPresetBands('zh');
+    const hsk1 = bands[0]!;
+    expect(maxTargetBandForLevel('zh', 'beginner', bands, nothingKnown)).toBe(0);
+    const mostOfHsk1 = new Set(hsk1.slice(0, Math.ceil(hsk1.length * 0.8)));
+    expect(maxTargetBandForLevel('zh', 'beginner', bands, mostOfHsk1)).toBe(1);
+    const fewOfHsk1 = new Set(hsk1.slice(0, 10));
+    expect(maxTargetBandForLevel('zh', 'beginner', bands, fewOfHsk1)).toBe(0);
+  });
+
+  it('never goes below the chosen level and never past the last band', () => {
+    const bands = getPresetBands('zh');
+    expect(maxTargetBandForLevel('zh', 'hsk3', bands, nothingKnown)).toBe(3);
+    const everything = new Set(bands.flat());
+    expect(maxTargetBandForLevel('zh', 'beginner', bands, everything)).toBe(5);
+    expect(firstUnfinishedBand(bands, everything)).toBe(bands.length);
   });
 });

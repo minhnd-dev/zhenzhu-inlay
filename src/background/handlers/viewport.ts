@@ -1,5 +1,6 @@
 import { maxTargetBandForLevel, type LearnerWords } from '../../core/span-selection.js';
 import { getDueCards, getExplicitKnownWordsSet, getKnownWordsSet } from '../../shared/db.js';
+import { getPresetBands } from '../../shared/presets.js';
 import { type DueCardEntry, type ExtensionResponse } from '../../shared/types.js';
 import { processSentenceParagraphViewport } from '../viewport-sentence.js';
 import { processWordPhraseViewport } from '../viewport-word.js';
@@ -28,7 +29,12 @@ export async function handleProcessViewport(
     allKnown,
     explicitKnown,
     dueCards: new Map(dueList.map((card) => [card.lemma, card])),
-    maxTargetBand: maxTargetBandForLevel(payload.targetLang, payload.level),
+    maxTargetBand: maxTargetBandForLevel(
+      payload.targetLang,
+      payload.level,
+      getPresetBands(payload.targetLang),
+      allKnown,
+    ),
   };
   const viewportCtx = { ...ctx, learner };
 

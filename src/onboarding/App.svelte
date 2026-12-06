@@ -350,7 +350,10 @@
 
   const t = $derived(COPY[nativeLang]);
   const uiCopy = $derived(getUiCopy(nativeLang));
-  const levelBands = $derived(getProficiencyLevels(targetLang));
+  const levelBands = $derived([
+    { value: 'beginner' as ProficiencyLevel, label: uiCopy.options.beginnerPresetLabel },
+    ...getProficiencyLevels(targetLang),
+  ]);
   const selectedBand = $derived(
     levelBands.find((band) => band.value === level) ?? levelBands[0]!,
   );
@@ -422,7 +425,7 @@
 
   function selectTargetLang(lang: TargetLang): void {
     targetLang = lang;
-    level = defaultLevelForTarget(lang);
+    if (level !== 'beginner') level = defaultLevelForTarget(lang);
     ratedFeedback = null;
     flippedTokenIds = {};
     activeTokenId = null;
@@ -1100,7 +1103,8 @@
 
   .level-pill {
     appearance: none;
-    flex: 1 1 auto;
+    /* Natural width: a stretched last row reads as a different kind of choice. */
+    flex: 0 1 auto;
     min-width: 52px;
     padding: 8px 10px;
     border-radius: 10px;

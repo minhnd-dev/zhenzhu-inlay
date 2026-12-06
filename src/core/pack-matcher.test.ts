@@ -112,13 +112,31 @@ describe('pack-matcher (en <-> ja v2 packs)', () => {
     }
   });
 
+  it('keeps a beginner on first-band words and leaves Manual learners every band', () => {
+    const beginnerBand = maxTargetBandForLevel('ja', 'beginner', [], new Set());
+    const manualBand = maxTargetBandForLevel('ja', 'none', [], new Set());
+    const band = (b: number | undefined) => (b === undefined ? {} : { maxTargetBand: b });
+    const knowsRyokou = { known: ['旅行'], explicit: ['旅行'] };
+    const tourismFor = (learner: LearnerWords) =>
+      findPackMatchesInBlock('Modern tourism grows rapidly.', enJaPacks, [], learner, 0, false)
+        .find((h) => h.matchedText.toLowerCase() === 'tourism')
+        ?.entry.senses.filter((s) => s.isMatch)
+        .map((s) => s.targetText) ?? [];
+
+    // 旅行 is N5 (band 0); 観光 is N3 (band 2), too far for someone starting from zero.
+    expect(tourismFor(makeLearner(band(beginnerBand)))).toEqual(['旅行']);
+    expect(tourismFor(makeLearner({ ...knowsRyokou, ...band(beginnerBand) }))).toEqual([]);
+    // Manual used to be capped at band 0 too, so a learner who knew 旅行 got nothing here.
+    expect(tourismFor(makeLearner({ ...knowsRyokou, ...band(manualBand) }))).toEqual(['観光']);
+  });
+
   it('applies per-sense learner filtering for N5 vs N3 levels and explicitKnown vs due overrides', () => {
     // Compare N5 vs N3 learner on "tourism" (旅行=N4/band 1 vs 観光=N3/band 2)
-    const n5Learner = makeLearner({ maxTargetBand: maxTargetBandForLevel('ja', 'jlpt_n5') }); // 1
+    const n5Learner = makeLearner({ maxTargetBand: maxTargetBandForLevel('ja', 'jlpt_n5', [], new Set()) }); // 1
     const n3Learner = makeLearner({
       known: ['旅行'],
       explicit: ['旅行'],
-      maxTargetBand: maxTargetBandForLevel('ja', 'jlpt_n4'), // 2 (N3)
+      maxTargetBand: maxTargetBandForLevel('ja', 'jlpt_n4', [], new Set()), // 2 (N3)
     });
 
     const tourismN5 = findPackMatchesInBlock('Modern tourism grows rapidly.', enJaPacks, [], n5Learner, 0, false)

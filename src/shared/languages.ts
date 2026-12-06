@@ -149,10 +149,28 @@ export function getProficiencyLevels(
 }
 
 export function isValidLevelForTarget(level: ProficiencyLevel, targetLang: TargetLang): boolean {
-  if (level === 'none') {
+  if (level === 'none' || level === 'beginner') {
     return true;
   }
   return LEVEL_SCALES[targetLang].some((item) => item.value === level);
+}
+
+/**
+ * The level named in every provider's prompts and sent to Inlay Cloud. A beginner is described by the first exam band,
+ * which every model and the server's level list already understand.
+ */
+export function levelForTranslation(
+  targetLang: TargetLang,
+  level: ProficiencyLevel,
+): Exclude<ProficiencyLevel, 'beginner'> {
+  if (level !== 'beginner') {
+    return level;
+  }
+  const first = LEVEL_SCALES[targetLang][0]?.value;
+  if (first === undefined || first === 'beginner') {
+    throw new Error(`No first level band for ${targetLang}`);
+  }
+  return first;
 }
 
 export function defaultLevelForTarget(targetLang: TargetLang): ProficiencyLevel {

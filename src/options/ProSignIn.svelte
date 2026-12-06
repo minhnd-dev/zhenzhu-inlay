@@ -8,6 +8,8 @@
   interface Props {
     nativeLang: NativeLang;
     title: string;
+    /** The plan the reader picked before signing in, e.g. "Inlay Pro · $39 / year". */
+    planLabel: string | null;
     email: string;
     code: string;
     codeSent: boolean;
@@ -23,7 +25,7 @@
   }
 
   let {
-    nativeLang, title, email = $bindable(), code = $bindable(), codeSent, expiresMins, devCode,
+    nativeLang, title, planLabel, email = $bindable(), code = $bindable(), codeSent, expiresMins, devCode,
     request, error, resendAt, onSend, onVerify, onEditEmail, onClose,
   }: Props = $props();
   const busy = $derived(request !== null);
@@ -82,16 +84,21 @@
   oncancel={(event) => { if (busy) event.preventDefault(); }}
 >
   <div class="heading">
-    <InlayMark sizePx={36} />
+    <InlayMark sizePx={32} />
     <h2 id="sign-in-title">{title}</h2>
   </div>
+  {#if planLabel}
+    <p class="plan">{planLabel}</p>
+  {/if}
 
   {#if codeSent}
-    <p>{copy.sentTo(email)}</p>
-    <p>{ui.proCodeSentHint(expiresMins)}</p>
+    <p>{copy.codeSentTo(email, expiresMins)}</p>
     {#if devCode}<code>(dev: {devCode})</code>{/if}
   {:else}
     <p>{copy.welcome}</p>
+  {/if}
+  {#if planLabel}
+    <p class="note">{copy.checkoutNote}</p>
   {/if}
 
   <form onsubmit={(event) => {
@@ -173,8 +180,20 @@
     box-sizing: border-box;
   }
   dialog::backdrop { background: rgb(12 19 33 / 62%); }
-  .heading, form { display: grid; gap: 10px; }
-  h2 { margin: 0; font-size: 1.25rem; line-height: 1.25; }
+  form { display: grid; gap: 10px; }
+  .heading { display: flex; align-items: center; gap: 12px; }
+  h2 { margin: 0; font-size: 1.15rem; line-height: 1.3; text-wrap: balance; }
+  .plan {
+    display: inline-block;
+    margin: 14px 0 4px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    background: var(--inlay-cobalt-pale);
+    color: var(--inlay-cobalt-text);
+    font-size: 0.85rem;
+    font-weight: 650;
+  }
+  .note { font-size: 0.8rem; color: var(--inlay-ink-muted); }
   p { margin: 8px 0; color: var(--inlay-ink-soft); overflow-wrap: anywhere; }
   form { margin-top: 18px; }
   label { font-weight: 650; }
@@ -189,7 +208,8 @@
   }
   button { cursor: pointer; }
   button:disabled { opacity: 0.65; cursor: default; }
-  .primary { background: var(--inlay-cobalt); color: #fff; font-weight: 650; }
+  .primary { background: var(--inlay-cobalt); border-color: var(--inlay-cobalt); color: #fff; font-weight: 650; }
+  input:focus-visible, button:focus-visible { outline: 2px solid var(--inlay-focus); outline-offset: 1px; }
   .otp { position: relative; }
   .otp input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: text; }
   .digits { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: clamp(4px, 1.5vw, 8px); }

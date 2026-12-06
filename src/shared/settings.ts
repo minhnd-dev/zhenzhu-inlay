@@ -119,6 +119,14 @@ export function usesInlayCloud(settings: Pick<Settings, 'wordSenseProvider' | 't
   return settings.wordSenseProvider === 'inlay_cloud' || settings.translationProvider === 'inlay_cloud';
 }
 
+/**
+ * Sentence and Paragraph translation run on Inlay Cloud, so they need Pro or the trial. An own
+ * translation key opens every depth.
+ */
+export function deepModesNeedPro(settings: Pick<Settings, 'translationProvider'>): boolean {
+  return settings.translationProvider === 'inlay_cloud';
+}
+
 export const SETTINGS_STORAGE_KEY = 'inlay_settings';
 export const CLOUD_SESSION_STORAGE_KEY = 'inlay_cloud_session';
 /** The raw v1 object, copied once before the first v2 write so nothing is lost by the migration. */

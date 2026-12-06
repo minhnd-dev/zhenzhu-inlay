@@ -6,6 +6,7 @@ import {
   hasReadingGuide,
   isSupportedImmersionPair,
   isValidLevelForTarget,
+  levelForTranslation,
   normalizeUiLanguage,
 } from './languages.js';
 
@@ -55,6 +56,11 @@ describe('LanguageRegistry & browser locale detection', () => {
     ]);
     expect(isValidLevelForTarget('topik2', 'ko')).toBe(true);
     expect(isValidLevelForTarget('hsk2', 'ko')).toBe(false);
+    expect(isValidLevelForTarget('beginner', 'ko')).toBe(true);
+    expect(levelForTranslation('zh', 'beginner')).toBe('hsk1');
+    expect(levelForTranslation('ja', 'beginner')).toBe('jlpt_n5');
+    expect(levelForTranslation('es', 'beginner')).toBe('cefr_a1');
+    expect(levelForTranslation('zh', 'hsk3')).toBe('hsk3');
     expect(defaultLevelForTarget('es')).toBe('cefr_a2');
     expect(hasReadingGuide('zh')).toBe(true);
     expect(hasReadingGuide('ja')).toBe(true);

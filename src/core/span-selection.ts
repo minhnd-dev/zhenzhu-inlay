@@ -41,21 +41,52 @@ export interface LearnerWords {
   /** Words the user marked known themselves (no presets). */
   explicitKnown: ReadonlySet<string>;
   dueCards: ReadonlyMap<string, DueCardEntry>;
-  /** Inclusive upper level index in the target pack (`i+1` cap when filtering candidates). */
-  maxTargetBand?: number;
+  /** Inclusive upper level index in the target pack (`i+1` cap); absent means every band. */
+  maxTargetBand?: number | undefined;
 }
 
-/** Computes the inclusive `i+1` pack band index for a target language and proficiency level. */
-export function maxTargetBandForLevel(targetLang: TargetLang, level: ProficiencyLevel): number {
+/** Share of a band's words a learner must know before the next band opens. */
+const BAND_FINISHED_SHARE = 0.8;
+
+/** Index of the first band the learner has not mostly learned; `bands.length` when all are. */
+export function firstUnfinishedBand(
+  bands: readonly (readonly string[])[],
+  known: ReadonlySet<string>,
+): number {
+  for (let i = 0; i < bands.length; i += 1) {
+    const band = bands[i]!;
+    let knownCount = 0;
+    for (const lemma of band) {
+      if (known.has(lemma)) knownCount += 1;
+    }
+    if (knownCount < band.length * BAND_FINISHED_SHARE) {
+      return i;
+    }
+  }
+  return bands.length;
+}
+
+/**
+ * Computes the inclusive `i+1` pack band index for a target language and proficiency level.
+ * The level sets the floor (a beginner starts at the first band); once the learner knows most of
+ * a band the next one opens, so finishing a band never leaves them with nothing new to see.
+ * Manual learners curate their own known words, so no level says where their `i+1` is and every
+ * band stays open.
+ */
+export function maxTargetBandForLevel(
+  targetLang: TargetLang,
+  level: ProficiencyLevel,
+  bands: readonly (readonly string[])[],
+  known: ReadonlySet<string>,
+): number | undefined {
   if (level === 'none') {
-    return 0;
+    return undefined;
   }
   const levels = getProficiencyLevels(targetLang);
   const idx = levels.findIndex((entry) => entry.value === level);
-  if (idx < 0) {
-    return 0;
-  }
-  return Math.min(levels.length - 1, idx + 1);
+  const levelCap = level === 'beginner' || idx < 0 ? 0 : Math.min(levels.length - 1, idx + 1);
+  const progressCap = Math.min(levels.length - 1, firstUnfinishedBand(bands, known));
+  return Math.max(levelCap, progressCap);
 }
 
 export interface SelectionOptions {
