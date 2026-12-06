@@ -27,6 +27,10 @@ function sessionToAccountInfo(session: CloudSession): ProAccountInfo {
     tier: session.tier,
     ...(session.email ? { email: session.email } : {}),
     hasBillingPortal: Boolean(session.subscriptionStatus),
+    ...(session.trialImmerseRemaining !== undefined
+      ? { trialImmerseRemaining: session.trialImmerseRemaining }
+      : {}),
+    ...(session.trialImmerseLimit !== undefined ? { trialImmerseLimit: session.trialImmerseLimit } : {}),
     ...(session.subscriptionStatus && session.currentPeriodEnd
       ? {
           subscription: {
@@ -45,6 +49,7 @@ function accountResponseToInfo(account: ProAccountResponse): ProAccountInfo {
     tier: account.tier,
     ...(account.email ? { email: account.email } : {}),
     hasBillingPortal: account.has_billing_portal,
+    ...trialDetails(account),
     ...(account.subscription
       ? {
           subscription: {
@@ -64,6 +69,13 @@ function accountResponseToInfo(account: ProAccountResponse): ProAccountInfo {
   };
 }
 
+function trialDetails(account: ProAccountResponse): Pick<CloudSession, 'trialImmerseRemaining' | 'trialImmerseLimit'> {
+  const { trial_immerse_remaining: remaining, trial_immerse_limit: limit } = account.quota;
+  return remaining !== undefined && limit !== undefined
+    ? { trialImmerseRemaining: remaining, trialImmerseLimit: limit }
+    : {};
+}
+
 /** The stored session with the plan details the account endpoint just returned. */
 function withAccountDetails(session: CloudSession, account: ProAccountResponse): CloudSession {
   // The old plan fields are dropped first, so a plan that has ended does not linger in storage.
@@ -71,6 +83,8 @@ function withAccountDetails(session: CloudSession, account: ProAccountResponse):
     subscriptionStatus: _status,
     currentPeriodEnd: _periodEnd,
     cancelAtPeriodEnd: _cancel,
+    trialImmerseRemaining: _trialRemaining,
+    trialImmerseLimit: _trialLimit,
     ...rest
   } = session;
   return {
@@ -79,6 +93,7 @@ function withAccountDetails(session: CloudSession, account: ProAccountResponse):
     ...(account.email ? { email: account.email } : {}),
     dailyWsdLimit: account.quota.wsd_limit,
     dailyImmerseLimit: account.quota.immerse_limit,
+    ...trialDetails(account),
     ...(account.subscription
       ? {
           subscriptionStatus: account.subscription.status,
@@ -178,12 +193,19 @@ export async function handleProGetAccount(
 
   // The plan may have changed since sign-in (a purchase, a cancellation). Storing it lets sentence
   // translation use Pro right away: the server checks the subscription itself, not the token's tier.
-  if (live.session.refreshToken) {
-    await replaceStoredSessionIf(
-      cloud.storage,
-      live.session.refreshToken,
-      withAccountDetails(live.session, live.account),
-    );
+  const { session: liveSession, account } = live;
+  if (liveSession.refreshToken) {
+    await replaceStoredSessionIf(cloud.storage, liveSession.refreshToken, (current) => {
+      const updated = withAccountDetails(current, account);
+      // A translation response may have arrived while the profile was on the wire.
+      if (current.trialImmerseRemaining !== liveSession.trialImmerseRemaining &&
+          current.trialImmerseLimit === updated.trialImmerseLimit &&
+          current.trialImmerseRemaining !== undefined &&
+          updated.trialImmerseRemaining !== undefined) {
+        updated.trialImmerseRemaining = Math.min(current.trialImmerseRemaining, updated.trialImmerseRemaining);
+      }
+      return JSON.stringify(current) === JSON.stringify(updated) ? current : updated;
+    });
   }
   return { ok: true, type: 'PRO_GET_ACCOUNT', data: accountResponseToInfo(live.account) };
 }

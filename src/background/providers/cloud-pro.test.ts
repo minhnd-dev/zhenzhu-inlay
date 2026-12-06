@@ -13,7 +13,7 @@ import {
   verifyProMagicLogin,
   type CloudSession,
 } from './cloud-client.js';
-import { getProCloudSession } from '../cloud-session.js';
+import { getProCloudSession, recordTrialRemaining } from '../cloud-session.js';
 import type { StorageAreaLike } from '../../shared/settings.js';
 
 const BASE_URL = 'https://api.inlay.zhenzhu.app';
@@ -386,5 +386,37 @@ describe('getProCloudSession', () => {
     const got = await getProCloudSession(cloud(storage), deps(vi.fn<typeof fetch>()));
 
     expect(got).toEqual({ status: 'active', accessToken: 'pro_jwt_1' });
+  });
+});
+
+describe('Sentence trial session', () => {
+  it('reads the allowance from a Free account and keeps the smallest concurrent balance', async () => {
+    const storage = createMemoryStorage();
+    const fetchFn = vi.fn<typeof fetch>(async () => json({
+      ...proAuthBody(1, 'free'),
+      trial_immerse_remaining: 10,
+      trial_immerse_limit: 10,
+    }));
+    await verifyProMagicLogin(
+      { baseUrl: BASE_URL, email: 'learner@example.com', code: '123456', storage },
+      deps(fetchFn),
+    );
+
+    expect(await getProCloudSession(cloud(storage), deps(fetchFn))).toMatchObject({
+      status: 'trial',
+      remaining: 10,
+    });
+
+    await Promise.all([
+      recordTrialRemaining(cloud(storage), 'rt_1', 0, 10),
+      recordTrialRemaining(cloud(storage), 'rt_1', 4, 10),
+    ]);
+    expect(storedSession(storage)?.trialImmerseRemaining).toBe(0);
+    expect(await getProCloudSession(cloud(storage), deps(fetchFn))).toEqual({ status: 'not_pro' });
+
+    await storage.set({ [CLOUD_SESSION_STORAGE_KEY]: accountSession(FRESH, 'rt_2') });
+    await recordTrialRemaining(cloud(storage), 'rt_1', 2, 10);
+    expect(storedSession(storage)).toMatchObject({ tier: 'paid', refreshToken: 'rt_2' });
+    expect(storedSession(storage)?.trialImmerseRemaining).toBeUndefined();
   });
 });

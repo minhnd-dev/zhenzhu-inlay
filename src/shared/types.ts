@@ -403,7 +403,7 @@ export type ExtensionMessage =
   | {
       type: 'OPEN_OPTIONS_PAGE';
       payload?: {
-        hash?: 'ai' | 'vocab-study';
+        hash?: 'ai' | 'ai-byok' | 'pro' | 'vocab-study';
       };
     }
   | {
@@ -459,6 +459,8 @@ export interface ProAccountInfo {
   tier: 'free' | 'paid';
   email?: string;
   hasBillingPortal: boolean;
+  trialImmerseRemaining?: number;
+  trialImmerseLimit?: number;
   subscription?: {
     status: string;
     currentPeriodEnd: string;
@@ -482,6 +484,7 @@ export interface DashboardStatePayload {
   };
   cloudTier?: 'free' | 'paid';
   cloudSessionVerified?: boolean;
+  trialImmerseRemaining?: number;
   knownCount: number;
   dueCount: number;
   studyCount: number;
@@ -960,7 +963,7 @@ export const ExtensionMessageSchema: z.ZodType<ExtensionMessage> = z.discriminat
     type: z.literal('OPEN_OPTIONS_PAGE'),
     payload: z
       .object({
-        hash: z.enum(['ai', 'vocab-study']).optional(),
+        hash: z.enum(['ai', 'ai-byok', 'pro', 'vocab-study']).optional(),
       })
       .optional(),
   }),

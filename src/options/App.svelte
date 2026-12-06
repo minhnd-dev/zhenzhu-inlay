@@ -1,5 +1,8 @@
 <script lang="ts">
   import InlayMark from '../shared/InlayMark.svelte';
+  import ProOverview from './ProOverview.svelte';
+  import ProSignIn from './ProSignIn.svelte';
+  import { getProCopy } from '../shared/pro-copy.js';
   import { onMount } from 'svelte';
   import {
     CLOUD_SESSION_STORAGE_KEY,
@@ -58,7 +61,8 @@
     WordSenseProviderSchema,
   } from '../shared/types.js';
 
-  type TabId = 'general' | 'vocab' | 'ai';
+  type TabId = 'general' | 'vocab' | 'ai' | 'pro';
+  type SignInIntent = 'account' | 'trial' | 'monthly' | 'annual';
   type VocabSubTab = 'study' | 'saved' | 'known';
   type KnownSourceFilter = 'user' | 'preset';
   type DrawerMode = 'add' | 'import';
@@ -198,8 +202,21 @@
   let proRefreshing = $state(false);
   /** Checkout opened in another tab: Pro turns on once Polar tells Inlay Cloud, so say so and re-check on return. */
   let proAwaitingCheckout = $state(false);
+  let checkoutRefreshUntil = 0;
   let proEmailInput = $state('');
   let proCodeSent = $state(false);
+  let signInDialog: ReturnType<typeof ProSignIn> | undefined = $state();
+  let signInIntent = $state<SignInIntent | null>(null);
+  let proResendAt = $state(0);
+  let proSigningIn = $state<'send' | 'verify' | null>(null);
+  let proCheckoutPlan = $state<'monthly' | 'annual' | null>(null);
+  let proSignInError = $state<string | null>(null);
+  const proCopy = $derived(getProCopy(settings.nativeLang));
+  const signInTitle = $derived(
+    signInIntent === 'monthly' || signInIntent === 'annual'
+      ? proCopy.continueTo(proCopy[signInIntent])
+      : signInIntent === 'trial' ? proCopy.trySignIn : proCopy.signIn,
+  );
   let proCodeExpiresMins = $state(10);
   let proCodeInput = $state('');
   let proDevCodeHint = $state<string | null>(null);
@@ -216,6 +233,7 @@
     { id: 'general', label: ui.options.tabs.general, iconName: 'sliders' },
     { id: 'vocab', label: ui.options.tabs.vocab, iconName: 'bookOpen' },
     { id: 'ai', label: ui.options.tabs.ai, iconName: 'sparkles' },
+    { id: 'pro', label: 'Pro', iconName: 'sparkles' },
   ]);
   const presetsForTarget = $derived([
     ...getProficiencyLevels(settings.targetLang),
@@ -388,18 +406,24 @@
       const parsed = CloudSessionSchema.safeParse(raw[CLOUD_SESSION_STORAGE_KEY]);
       if (!parsed.success) {
         cloudSessionVerified = false;
+        proAccount = SIGNED_OUT_ACCOUNT;
         return;
       }
       const s = parsed.data;
       cloudSessionVerified = Date.parse(s.expiresAt) > Date.now();
       if (!s.refreshToken) {
+        proAccount = SIGNED_OUT_ACCOUNT;
         return;
       }
+      const previous = proAccount?.email === s.email && proAccount?.tier === s.tier ? proAccount : null;
       proAccount = {
         signedIn: true,
         tier: s.tier,
         ...(s.email ? { email: s.email } : {}),
-        hasBillingPortal: Boolean(s.subscriptionStatus),
+        hasBillingPortal: previous?.hasBillingPortal ?? Boolean(s.subscriptionStatus),
+        ...(previous?.quota ? { quota: previous.quota } : {}),
+        ...(s.trialImmerseRemaining !== undefined ? { trialImmerseRemaining: s.trialImmerseRemaining } : {}),
+        ...(s.trialImmerseLimit !== undefined ? { trialImmerseLimit: s.trialImmerseLimit } : {}),
         ...(s.subscriptionStatus && s.currentPeriodEnd
           ? {
               subscription: {
@@ -435,7 +459,9 @@
           if (window.location.hash === '#vocab-study') {
             activeTab = 'vocab';
             vocabSubTab = 'study';
-          } else if (window.location.hash === '#ai') {
+          } else if (window.location.hash === '#pro') {
+            activeTab = 'pro';
+          } else if (window.location.hash === '#ai' || window.location.hash === '#ai-byok') {
             activeTab = 'ai';
           }
         }
@@ -456,24 +482,34 @@
       });
       if (activeTab === 'vocab') {
         void loadVocabList({ reset: true });
-      } else if (activeTab === 'ai') {
+      } else if (activeTab === 'pro') {
         void refreshProAccount();
+      }
+      if (window.location.hash === '#ai-byok') {
+        await openByokSetup();
       }
     })();
 
     // Coming back from the checkout or verification tab re-reads the session automatically.
     const onVisible = (): void => {
-      if (document.visibilityState === 'visible' && activeTab === 'ai') {
+      if (document.visibilityState === 'visible' && (activeTab === 'ai' || activeTab === 'pro')) {
         void (async () => {
           await hydrateCachedProAccount();
           verifyingHuman = false;
-          if (proAccount?.signedIn) {
+          if (proAwaitingCheckout) checkoutRefreshUntil = Date.now() + 60_000;
+          if (activeTab === 'pro' && proAccount?.signedIn && !proBusy && !proSigningIn) {
             await refreshProAccount();
           }
         })();
       }
     };
     document.addEventListener('visibilitychange', onVisible);
+    const checkoutRefresh = setInterval(() => {
+      if (proAwaitingCheckout && Date.now() < checkoutRefreshUntil &&
+          document.visibilityState === 'visible' && activeTab === 'pro' && !proBusy && !proRefreshing) {
+        void refreshProAccount();
+      }
+    }, 4_000);
 
     const onStorageChanged: Parameters<typeof chrome.storage.onChanged.addListener>[0] = (
       changes,
@@ -495,6 +531,7 @@
 
     return () => {
       document.removeEventListener('visibilitychange', onVisible);
+      clearInterval(checkoutRefresh);
       chrome.storage?.onChanged?.removeListener(onStorageChanged);
       cancelPendingSearch();
       if (toastTimer !== null) {
@@ -513,7 +550,7 @@
     activeTab = nextTab;
     if (nextTab === 'vocab') {
       void loadVocabList({ reset: true });
-    } else if (nextTab === 'ai') {
+    } else if (nextTab === 'pro') {
       void refreshProAccount();
     }
   }
@@ -530,11 +567,10 @@
    * Reads the live account. `manual` is the Refresh button: it spins and reports failures. The
    * automatic reads keep showing what is on screen when they fail.
    */
-  async function refreshProAccount(manual = false): Promise<void> {
-    if (manual) {
-      proRefreshing = true;
-      proError = null;
-    }
+  async function refreshProAccount(manual = false): Promise<ProAccountInfo | undefined> {
+    if (proRefreshing) return;
+    proRefreshing = true;
+    if (manual) proError = null;
     try {
       const res = await sendBg({ type: 'PRO_GET_ACCOUNT' });
       if (!res.ok) {
@@ -545,12 +581,10 @@
       if (res.data.tier === 'paid') {
         proAwaitingCheckout = false;
       }
-      if (!res.data.signedIn) {
-        resetProSignInForm();
-      }
       if (res.data.email && !proEmailInput) {
         proEmailInput = res.data.email;
       }
+      return res.data;
     } catch {
       if (manual) proError = ui.options.bgWorkerError;
     } finally {
@@ -562,8 +596,43 @@
     proCodeSent = false;
     proCodeInput = '';
     proDevCodeHint = null;
-    confirmingDeleteAccount = false;
-    proAwaitingCheckout = false;
+    proResendAt = 0;
+    proSignInError = null;
+  }
+
+  function closeSignIn(): void {
+    signInIntent = null;
+    resetProSignInForm();
+  }
+
+  function openSignIn(intent: SignInIntent): void {
+    if (proBusy || proSigningIn) return;
+    resetProSignInForm();
+    signInIntent = intent;
+    void signInDialog?.open();
+  }
+
+  async function openByokSetup(): Promise<void> {
+    switchTab('ai');
+    await handleSelectAiMode('byok');
+  }
+
+  async function handleTryTrial(): Promise<void> {
+    if (!proAccount?.signedIn) {
+      openSignIn('trial');
+      return;
+    }
+    proBusy = true;
+    proError = null;
+    try {
+      settings = await saveSettings({ depth: 3, translationProvider: 'inlay_cloud' });
+      showSplitProviders = settings.wordSenseProvider !== settings.translationProvider;
+      showToast(proCopy.trialOn);
+    } catch {
+      proError = ui.options.validationSaveError;
+    } finally {
+      proBusy = false;
+    }
   }
 
   async function handleVerifyCloudHuman(): Promise<void> {
@@ -581,87 +650,100 @@
     }
   }
 
-  function openExternalPage(url: string): void {
-    if (typeof chrome !== 'undefined' && chrome.tabs?.create) {
-      void chrome.tabs.create({ url });
-    } else {
-      window.open(url, '_blank', 'noopener,noreferrer');
-    }
+  async function openExternalPage(url: string): Promise<void> {
+    if (new URL(url).protocol !== 'https:') throw new Error('Invalid billing URL');
+    await chrome.tabs.create({ url });
   }
 
   async function handleProStartCheckout(plan: 'monthly' | 'annual'): Promise<void> {
+    if (proBusy || proAccount?.tier === 'paid') return;
+    if (!proAccount?.signedIn) {
+      openSignIn(plan);
+      return;
+    }
     proBusy = true;
+    proCheckoutPlan = plan;
     proError = null;
     try {
       const res = await sendBg({ type: 'PRO_START_CHECKOUT', payload: { plan } });
       if (!res.ok) {
+        if (res.error.code === 'conflict') {
+          const account = await refreshProAccount();
+          if (account?.tier === 'paid') return;
+        }
         proError = proErrorText(res.error);
         return;
       }
-      openExternalPage(res.data.checkoutUrl);
+      await openExternalPage(res.data.checkoutUrl);
       proAwaitingCheckout = true;
+      checkoutRefreshUntil = Date.now() + 60_000;
     } catch {
       proError = ui.options.bgWorkerError;
     } finally {
+      proCheckoutPlan = null;
       proBusy = false;
     }
   }
 
   async function handleProStartMagicLogin(): Promise<void> {
+    if (proSigningIn || (proCodeSent && Date.now() < proResendAt)) return;
     const email = proEmailInput.trim();
     if (!email) {
-      proError = ui.options.proEmailRequired;
+      proSignInError = ui.options.proEmailRequired;
       return;
     }
-    proBusy = true;
-    proError = null;
-    proDevCodeHint = null;
+    proSigningIn = 'send';
+    proSignInError = null;
     try {
       const res = await sendBg({ type: 'PRO_START_MAGIC_LOGIN', payload: { email } });
       if (!res.ok) {
-        proError = proErrorText(res.error, { invalid_request: ui.options.proEmailInvalid });
+        proSignInError = proErrorText(res.error, { invalid_request: ui.options.proEmailInvalid });
         return;
       }
+      proEmailInput = email;
+      proCodeInput = '';
       proCodeSent = true;
       proCodeExpiresMins = Math.max(1, Math.round(res.data.expiresInSeconds / 60));
       proDevCodeHint = res.data.devCode ?? null;
+      proResendAt = Date.now() + 60_000;
     } catch {
-      proError = ui.options.bgWorkerError;
+      proSignInError = ui.options.bgWorkerError;
     } finally {
-      proBusy = false;
+      proSigningIn = null;
     }
   }
 
   async function handleProVerifyMagicLogin(): Promise<void> {
+    if (proSigningIn) return;
     const email = proEmailInput.trim();
     const code = proCodeInput.trim();
-    if (!email || !code) {
-      proError = email ? ui.options.proCodeRequired : ui.options.proEmailRequired;
+    if (!email || !/^[0-9]{6}$/.test(code)) {
+      proSignInError = email ? ui.options.proCodeRequired : ui.options.proEmailRequired;
       return;
     }
-    proBusy = true;
-    proError = null;
+    proSigningIn = 'verify';
+    proSignInError = null;
     try {
-      const res = await sendBg({
-        type: 'PRO_VERIFY_MAGIC_LOGIN',
-        payload: { email, code, deviceLabel: 'Chrome Extension' },
-      });
+      const res = await sendBg({ type: 'PRO_VERIFY_MAGIC_LOGIN', payload: { email, code } });
       if (!res.ok) {
-        // The code stays in the field so a typo can be fixed without retyping it.
-        proError = proErrorText(res.error, {
+        proSignInError = proErrorText(res.error, {
           unauthenticated: ui.options.proWrongCode,
           invalid_request: ui.options.proWrongCode,
         });
         return;
       }
+      const intent = signInIntent;
       proAccount = res.data;
-      resetProSignInForm();
+      signInDialog?.close();
       showToast(ui.options.proSignedInToast);
+      if (res.data.tier !== 'paid' && (intent === 'monthly' || intent === 'annual')) {
+        await handleProStartCheckout(intent);
+      }
       await refreshProAccount();
     } catch {
-      proError = ui.options.bgWorkerError;
+      proSignInError = ui.options.bgWorkerError;
     } finally {
-      proBusy = false;
+      proSigningIn = null;
     }
   }
 
@@ -674,7 +756,7 @@
         proError = proErrorText(res.error);
         return;
       }
-      openExternalPage(res.data.portalUrl);
+      await openExternalPage(res.data.portalUrl);
     } catch {
       proError = ui.options.bgWorkerError;
     } finally {
@@ -693,6 +775,9 @@
       }
       proAccount = SIGNED_OUT_ACCOUNT;
       resetProSignInForm();
+      proAwaitingCheckout = false;
+      confirmingDeleteAccount = false;
+      proEmailInput = '';
       showToast(ui.options.proSignedOutToast);
     } catch {
       proError = ui.options.bgWorkerError;
@@ -713,6 +798,8 @@
       }
       proAccount = SIGNED_OUT_ACCOUNT;
       resetProSignInForm();
+      proAwaitingCheckout = false;
+      confirmingDeleteAccount = false;
       proEmailInput = '';
       showToast(ui.options.proDeletedToast);
     } catch {
@@ -1875,6 +1962,90 @@
   </svg>
 {/snippet}
 
+{#snippet proSignedInAccount(account: ProAccountInfo)}
+  {#if account.email}
+    <p class="muted">{account.email}</p>
+  {/if}
+  {#if account.offline}
+    <p class="hint" role="status">{ui.options.proOfflineHint}</p>
+  {/if}
+  {#if account.tier === 'paid'}
+    {#if account.subscription}
+      <p class="hint">
+        {account.subscription.cancelAtPeriodEnd
+          ? ui.options.proCancelsOn(formatIsoDateShort(account.subscription.currentPeriodEnd))
+          : ui.options.proRenewsOn(formatIsoDateShort(account.subscription.currentPeriodEnd))}
+      </p>
+    {/if}
+    {#if account.quota}
+      <p class="hint">
+        {ui.options.proQuotaSummary(account.quota.immerseRemaining, account.quota.immerseLimit)}
+      </p>
+      {#if account.quota.immerseLimit > 0}
+        <progress
+          aria-label={ui.options.proQuotaSummary(account.quota.immerseRemaining, account.quota.immerseLimit)}
+          max={account.quota.immerseLimit}
+          value={account.quota.immerseRemaining}
+        ></progress>
+      {/if}
+    {/if}
+  {/if}
+
+  <div class="row-actions">
+    <button
+      type="button"
+      class="btn"
+      disabled={proRefreshing}
+      onclick={() => void refreshProAccount(true)}
+    >
+      {@render icon('refresh', 14, proRefreshing ? 'spin' : '')}
+      <span>{ui.options.proRefreshBtn}</span>
+    </button>
+    {#if account.hasBillingPortal}
+      <button
+        type="button"
+        class="btn btn-outline-primary"
+        disabled={proBusy}
+        onclick={() => void handleProOpenPortal()}
+      >
+        {ui.options.proManageBillingBtn}
+      </button>
+    {/if}
+    <button type="button" class="btn" disabled={proBusy} onclick={() => void handleProLogout()}>
+      {ui.options.proSignOutBtn}
+    </button>
+    {#if !confirmingDeleteAccount}
+      <button
+        type="button"
+        class="btn btn-danger-outline"
+        disabled={proBusy}
+        onclick={() => (confirmingDeleteAccount = true)}
+      >
+        {ui.options.proDeleteAccountBtn}
+      </button>
+    {/if}
+  </div>
+  {#if confirmingDeleteAccount}
+    <div class="confirm-bar">
+      <span>{ui.options.proConfirmDeleteTitle}</span>
+      <div class="row-actions">
+        <button
+          type="button"
+          class="btn btn-danger-outline btn-sm"
+          disabled={proBusy}
+          onclick={() => void handleProDeleteAccount()}
+        >
+          {ui.options.proConfirmDeleteBtn}
+        </button>
+        <button type="button" class="btn btn-sm" onclick={() => (confirmingDeleteAccount = false)}>
+          {ui.options.proCancelBtn}
+        </button>
+      </div>
+    </div>
+  {/if}
+{/snippet}
+
+
 <main class="options-page" lang={settings.nativeLang}>
   <header class="page-header">
     <div class="brand-lockup">
@@ -1886,6 +2057,21 @@
     </div>
 
     <div class="summary-pills">
+      {#if !loading}
+        <button
+          type="button"
+          class="pill pill-guide account-pill"
+          title={proAccount?.email}
+          onclick={() => {
+            if (proAccount?.signedIn) switchTab('pro');
+            else openSignIn('account');
+          }}
+        >
+          <span>{proAccount?.signedIn
+            ? `${proAccount.email ?? proCopy.account} · ${proAccount.tier === 'paid' ? 'Pro' : proCopy.free}`
+            : proCopy.signIn}</span>
+        </button>
+      {/if}
       <button
         type="button"
         class="pill pill-guide"
@@ -2912,107 +3098,6 @@
       {/if}
     {/snippet}
 
-    {#snippet proSignedInAccount(account: ProAccountInfo)}
-      {#if account.email}
-        <p class="muted">{account.email}</p>
-      {/if}
-      {#if account.offline}
-        <p class="hint" role="status">{ui.options.proOfflineHint}</p>
-      {/if}
-      {#if account.tier === 'paid'}
-        {#if account.subscription}
-          <p class="hint">
-            {account.subscription.cancelAtPeriodEnd
-              ? ui.options.proCancelsOn(formatIsoDateShort(account.subscription.currentPeriodEnd))
-              : ui.options.proRenewsOn(formatIsoDateShort(account.subscription.currentPeriodEnd))}
-          </p>
-        {/if}
-        {#if account.quota}
-          <p class="hint">
-            {ui.options.proQuotaSummary(account.quota.immerseRemaining, account.quota.immerseLimit)}
-          </p>
-        {/if}
-      {:else}
-        <p class="muted">{ui.options.proDesc}</p>
-        <p class="hint">{ui.options.proSignedInFreeHint}</p>
-        <div class="row-actions">
-          <button
-            type="button"
-            class="btn btn-primary"
-            disabled={proBusy}
-            onclick={() => void handleProStartCheckout('monthly')}
-          >
-            {ui.options.proUpgradeMonthly}
-          </button>
-          <button
-            type="button"
-            class="btn btn-outline-primary"
-            disabled={proBusy}
-            onclick={() => void handleProStartCheckout('annual')}
-          >
-            {ui.options.proUpgradeAnnual}
-          </button>
-        </div>
-        {#if proAwaitingCheckout}
-          <p class="hint" role="status">{ui.options.proAfterCheckoutHint}</p>
-        {/if}
-      {/if}
-
-      <div class="row-actions">
-        <button
-          type="button"
-          class="btn"
-          disabled={proRefreshing}
-          onclick={() => void refreshProAccount(true)}
-        >
-          {@render icon('refresh', 14, proRefreshing ? 'spin' : '')}
-          <span>{ui.options.proRefreshBtn}</span>
-        </button>
-        {#if account.hasBillingPortal}
-          <button
-            type="button"
-            class="btn btn-outline-primary"
-            disabled={proBusy}
-            onclick={() => void handleProOpenPortal()}
-          >
-            {ui.options.proManageBillingBtn}
-          </button>
-        {/if}
-        <button type="button" class="btn" disabled={proBusy} onclick={() => void handleProLogout()}>
-          {ui.options.proSignOutBtn}
-        </button>
-        {#if !confirmingDeleteAccount}
-          <button
-            type="button"
-            class="btn btn-danger-outline"
-            disabled={proBusy}
-            onclick={() => (confirmingDeleteAccount = true)}
-          >
-            {ui.options.proDeleteAccountBtn}
-          </button>
-        {/if}
-      </div>
-      {#if confirmingDeleteAccount}
-        <div class="confirm-bar">
-          <span>{ui.options.proConfirmDeleteTitle}</span>
-          <div class="row-actions">
-            <button
-              type="button"
-              class="btn btn-danger-outline btn-sm"
-              disabled={proBusy}
-              onclick={() => void handleProDeleteAccount()}
-            >
-              {ui.options.proConfirmDeleteBtn}
-            </button>
-            <button type="button" class="btn btn-sm" onclick={() => (confirmingDeleteAccount = false)}>
-              {ui.options.proCancelBtn}
-            </button>
-          </div>
-        </div>
-      {/if}
-    {/snippet}
-
-    <!-- Signing in comes first: a purchase is tied to the signed-in account, so Pro turns on by itself. -->
     {#snippet freeCloudVerifyCard()}
       <div class="free-cloud-card">
         <div class="pro-callout-head">
@@ -3043,62 +3128,6 @@
           {/if}
         {/if}
       </div>
-    {/snippet}
-
-    {#snippet proSignInForm()}
-      <form
-        class="pro-inline-form"
-        onsubmit={(event) => {
-          event.preventDefault();
-          void (proCodeSent ? handleProVerifyMagicLogin() : handleProStartMagicLogin());
-        }}
-      >
-        <div class="field">
-          <label for="pro-signin-email">{ui.options.proEmailLabel}</label>
-          <div class="inline-field-row">
-            <input
-              id="pro-signin-email"
-              type="email"
-              autocomplete="email"
-              placeholder={ui.options.proEmailPlaceholder}
-              bind:value={proEmailInput}
-            />
-            <button
-              type="button"
-              class="btn"
-              disabled={proBusy}
-              onclick={() => void handleProStartMagicLogin()}
-            >
-              {proCodeSent ? ui.options.proResendCodeBtn : ui.options.proSendCodeBtn}
-            </button>
-          </div>
-        </div>
-        {#if proCodeSent}
-          <p class="hint" role="status">
-            {ui.options.proCodeSentHint(proCodeExpiresMins)}
-            {#if proDevCodeHint}
-              <code>(dev: {proDevCodeHint})</code>
-            {/if}
-          </p>
-          <div class="field">
-            <label for="pro-signin-code">{ui.options.proCodeLabel}</label>
-            <div class="inline-field-row">
-              <input
-                id="pro-signin-code"
-                type="text"
-                inputmode="numeric"
-                autocomplete="one-time-code"
-                maxlength="6"
-                placeholder={ui.options.proCodePlaceholder}
-                bind:value={proCodeInput}
-              />
-              <button type="submit" class="btn btn-primary" disabled={proBusy}>
-                {ui.options.proVerifyCodeBtn}
-              </button>
-            </div>
-          </div>
-        {/if}
-      </form>
     {/snippet}
 
     <div class="stack" role="tabpanel">
@@ -3146,38 +3175,6 @@
               {@render freeCloudVerifyCard()}
             {/if}
 
-            <div class="pro-callout">
-              <div class="pro-callout-head">
-                <strong>{ui.options.proTitle}</strong>
-                {#if proAccount?.tier === 'paid'}
-                  <span class="badge-chip badge-chip-pro">{ui.options.proBadge}</span>
-                {:else}
-                  <span class="badge-chip">{ui.options.proFreeBadge}</span>
-                {/if}
-              </div>
-
-              {#if proAccount?.signedIn}
-                {@render proSignedInAccount(proAccount)}
-              {:else}
-                <p class="muted">{ui.options.proDesc}</p>
-                <ul class="pro-highlights">
-                  {#each ui.options.proHighlights as point (point)}
-                    <li>{point}</li>
-                  {/each}
-                </ul>
-                <div class="pro-steps">
-                  <p class="hint">{ui.options.proStep1Hint}</p>
-                  <p class="hint">{ui.options.proStep2Hint}</p>
-                </div>
-                {@render proSignInForm()}
-              {/if}
-
-              {#if proError}
-                <div class="banner banner-error" role="alert">
-                  <span>{proError}</span>
-                </div>
-              {/if}
-            </div>
             <div class="row-actions">
               <button
                 type="button"
@@ -3505,7 +3502,64 @@
         </section>
       {/if}
     </div>
+
+    {:else if activeTab === 'pro'}
+      <div class="stack" role="tabpanel">
+        <ProOverview
+          nativeLang={settings.nativeLang}
+          targetLang={settings.targetLang}
+          paid={proAccount?.tier === 'paid'}
+          busy={proBusy || proSigningIn !== null}
+          onChoose={(plan) => void handleProStartCheckout(plan)}
+          onByok={() => void openByokSetup()}
+        >
+          {#if proCheckoutPlan}<p class="hint" role="status">{proCopy.opening}</p>{/if}
+          {#if proAwaitingCheckout}<p class="hint" role="status">{ui.options.proAfterCheckoutHint}</p>{/if}
+          {#if proError}
+            <div class="banner banner-error" role="alert">{proError}</div>
+          {/if}
+          <section class="panel panel-compact pro-account" aria-label={proCopy.account}>
+            {#if proAccount?.signedIn}
+              <h3 class="panel-title">{proCopy.account} · {proAccount.tier === 'paid' ? 'Pro' : proCopy.free}</h3>
+              {#if proAccount.tier === 'free' && (proAccount.trialImmerseLimit ?? 0) > 0}
+                {#if (proAccount.trialImmerseRemaining ?? 0) > 0}
+                  <div class="row-actions">
+                    <p class="hint">{proCopy.trialLeft(proAccount.trialImmerseRemaining ?? 0, proAccount.trialImmerseLimit ?? 0)}</p>
+                    <button type="button" class="btn btn-primary" disabled={proBusy} onclick={() => void handleTryTrial()}>{proCopy.trySentence}</button>
+                  </div>
+                {:else}
+                  <p class="hint">{proCopy.trialEmpty}</p>
+                {/if}
+              {/if}
+              {@render proSignedInAccount(proAccount)}
+            {:else}
+              <h3 class="panel-title">{proCopy.tryFree}</h3>
+              <p class="muted">{proCopy.trialIntro}</p>
+              <div class="row-actions">
+                <button type="button" class="btn btn-primary" onclick={() => openSignIn('trial')}>{proCopy.trySignIn}</button>
+              </div>
+            {/if}
+          </section>
+        </ProOverview>
+      </div>
   {/if}
+  <ProSignIn
+    bind:this={signInDialog}
+    nativeLang={settings.nativeLang}
+    title={signInTitle}
+    bind:email={proEmailInput}
+    bind:code={proCodeInput}
+    codeSent={proCodeSent}
+    expiresMins={proCodeExpiresMins}
+    devCode={proDevCodeHint}
+    request={proSigningIn}
+    error={proSignInError}
+    resendAt={proResendAt}
+    onSend={() => void handleProStartMagicLogin()}
+    onVerify={() => void handleProVerifyMagicLogin()}
+    onEditEmail={resetProSignInForm}
+    onClose={closeSignIn}
+  />
 </main>
 
 <style>
@@ -4329,25 +4383,8 @@
     text-underline-offset: 2px;
   }
 
-  .pro-inline-form {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    margin-top: 10px;
-    padding-top: 10px;
-    border-top: 1px solid var(--inlay-border);
-  }
 
-  .inline-field-row {
-    display: flex;
-    gap: 8px;
-    align-items: center;
-  }
 
-  .inline-field-row input {
-    flex: 1;
-    min-width: 0;
-  }
 
   .confirm-bar {
     display: flex;
@@ -4414,35 +4451,24 @@
     gap: 6px;
   }
 
-  .pro-highlights {
-    margin: 4px 0 2px;
-    padding-left: 18px;
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-    font-size: 12.5px;
-    color: var(--inlay-ink-soft);
+
+
+
+
+  .account-pill {
+    max-width: min(62vw, 300px);
   }
 
-  .pro-steps {
-    margin-top: 4px;
-    padding: 8px 10px;
-    border-radius: 8px;
-    background: var(--inlay-surface-subtle);
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
+  .account-pill span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
-
-  .pro-callout {
-    padding: 11px 13px;
-    border-radius: 10px;
-    border: 1px dashed var(--inlay-border-strong);
-    background: var(--inlay-surface);
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
+  .pro-account progress {
+    width: min(100%, 240px);
+    accent-color: var(--inlay-cobalt);
   }
 
   .pro-callout-head {

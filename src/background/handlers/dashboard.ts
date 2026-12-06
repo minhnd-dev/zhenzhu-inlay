@@ -41,11 +41,13 @@ export async function handleGetDashboardState(
 
   const cloud = resolveCloudContext(ctx.deps);
   let cloudTier: 'free' | 'paid' | undefined;
+  let trialImmerseRemaining: number | undefined;
   if (cloud.storage) {
     const rawSession = await cloud.storage.get(CLOUD_SESSION_STORAGE_KEY);
     const parsedSession = CloudSessionSchema.safeParse(rawSession[CLOUD_SESSION_STORAGE_KEY]);
     if (parsedSession.success && Date.parse(parsedSession.data.expiresAt) > nowFn()) {
       cloudTier = parsedSession.data.tier;
+      if (parsedSession.data.refreshToken) trialImmerseRemaining = parsedSession.data.trialImmerseRemaining;
     }
   }
 
@@ -59,6 +61,7 @@ export async function handleGetDashboardState(
       },
       ...(cloudTier ? { cloudTier } : {}),
       cloudSessionVerified: Boolean(cloudTier),
+      ...(trialImmerseRemaining !== undefined ? { trialImmerseRemaining } : {}),
       knownCount,
       dueCount,
       studyCount,

@@ -14,10 +14,11 @@ import {
   type BlockTransformResult, type DueCardEntry, type NativeLang, type ProviderMode,
   type SentenceTransform, type SourceLang, type TargetLang
 } from '../shared/types.js';
-import { getProCloudSession, resolveCloudContext } from './cloud-session.js';
+import { getProCloudSession, recordTrialRemaining, resolveCloudContext } from './cloud-session.js';
 import {
   callCloudImmerse,
   codePointLength,
+  fetchProAccount,
   MAX_CLOUD_IMMERSE_SENTENCE_CHARS,
 } from './providers/cloud-client.js';
 import {
@@ -228,7 +229,7 @@ interface SentenceTranslator {
 
 /**
  * Inlay Pro: the cloud translates; the word-sense decision model (if any) triages, else the local
- * heuristic. Free managed sessions are refused here, before any request, as the server would.
+ * heuristic. Signed-in trial accounts can use Sentence mode with their remaining allowance.
  */
 async function resolveProTranslator(
   payload: ViewportPayload,
@@ -237,7 +238,15 @@ async function resolveProTranslator(
   const cloud = resolveCloudContext(ctx.deps);
   const providerDeps = httpDeps(ctx.deps);
   const session = await getProCloudSession(cloud, providerDeps);
+  if (session.status === 'not_pro' || (session.status === 'trial' && payload.depth !== 3)) {
+    throw new InlayError(
+      'forbidden',
+      'Sentence and Paragraph immersion require Inlay Pro or your own API key in Settings.',
+      { action: 'upgrade_pro' },
+    );
+  }
   switch (session.status) {
+    case 'trial':
     case 'active':
       break;
     case 'signed_out':
@@ -250,22 +259,19 @@ async function resolveProTranslator(
         'unavailable',
         "Can't reach Inlay Cloud to renew your Pro session. Check your connection and try again; your Pro plan is fine.",
       );
-    case 'not_pro':
-      throw new InlayError(
-        'forbidden',
-        'Sentence and Paragraph immersion require Inlay Pro or your own API key in Settings.',
-        { action: 'upgrade_pro' },
-      );
     default: {
       const exhaustive: never = session;
       throw new Error(`Unhandled Pro session ${String(exhaustive)}`);
     }
   }
   const { accessToken } = session;
+  let trialRemaining = session.status === 'trial' ? session.remaining : undefined;
   return {
     providerUsed: 'managed_free',
     decisionEndpoint: resolveTriageEndpoint(ctx.settings),
     translate: async (chunk) => {
+      const sentences = trialRemaining === undefined ? chunk : chunk.slice(0, trialRemaining);
+      if (sentences.length === 0) return [];
       const out = await callCloudImmerse(
         {
           cloudBaseUrl: cloud.baseUrl,
@@ -276,10 +282,32 @@ async function resolveProTranslator(
           style: payload.style,
           level: payload.level,
           dueHints: dueHintLemmas(ctx.learner),
-          sentences: chunk,
+          sentences,
         },
         providerDeps,
-      );
+      ).catch(async (error: unknown) => {
+        if (session.status === 'trial' && error instanceof InlayError && error.code === 'forbidden') {
+          try {
+            const account = await fetchProAccount({ baseUrl: cloud.baseUrl, accessToken }, providerDeps);
+            const { trial_immerse_remaining: remaining, trial_immerse_limit: limit } = account.quota;
+            if (remaining !== undefined && limit !== undefined) {
+              await recordTrialRemaining(cloud, session.refreshToken, remaining, limit);
+            }
+          } catch {
+            logger.warn('viewport.trial_quota_refresh_failed', { code: 'unavailable' });
+          }
+        }
+        throw error;
+      });
+      if (session.status === 'trial' && out.quota.isTrial) {
+        trialRemaining = out.quota.immerseRemaining;
+        try {
+          await recordTrialRemaining(cloud, session.refreshToken, trialRemaining, out.quota.immerseLimit);
+        } catch {
+          // A failed local quota write must not discard the translations already returned.
+          logger.warn('viewport.trial_quota_write_failed', { code: 'unavailable' });
+        }
+      }
       return out.results;
     },
   };
@@ -565,11 +593,11 @@ export async function processSentenceParagraphViewport(
 
   if (!triageError) {
     // After a rate limit the rest of this pass would be refused too, so it is not sent.
-    let rateLimited: BlockTransformError | undefined;
+    let stopError: BlockTransformError | undefined;
     for (let i = 0; i < selectedForTranslate.length; i += MAX_TRANSLATE_SENTENCES_PER_CALL) {
       const chunk = selectedForTranslate.slice(i, i + MAX_TRANSLATE_SENTENCES_PER_CALL);
-      if (rateLimited) {
-        for (const c of chunk) chunkErrorBySentenceId.set(c.sentenceId, rateLimited);
+      if (stopError) {
+        for (const c of chunk) chunkErrorBySentenceId.set(c.sentenceId, stopError);
         continue;
       }
       try {
@@ -581,7 +609,7 @@ export async function processSentenceParagraphViewport(
         }
       } catch (err) {
         const chunkError = toBlockTransformError(err);
-        if (chunkError.code === 'rate_limited') rateLimited = chunkError;
+        if (chunkError.code === 'rate_limited' || chunkError.action === 'upgrade_pro') stopError = chunkError;
         logger.warn('viewport.translate_failed', {
           code: chunkError.code,
           chunkSize: chunk.length,

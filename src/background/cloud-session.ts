@@ -4,6 +4,7 @@ import { getRuntimeExtensionVersion } from './byok.js';
 import { type BackgroundDeps } from './deps.js';
 import {
   ensureCloudAccessToken,
+  replaceStoredSessionIf,
   readStoredCloudSession,
   resolveAccountSession,
   type CloudSession,
@@ -56,6 +57,7 @@ const DEV_SESSION_EXPIRY_BUFFER_MS = 60_000;
 
 export type ProCloudSession =
   | { status: 'active'; accessToken: string }
+  | { status: 'trial'; accessToken: string; refreshToken: string; remaining: number }
   /** The server ended the Pro session (signed out elsewhere, deleted, or expired): sign in again. */
   | { status: 'signed_out' }
   /** The Pro token needs a refresh and Inlay Cloud could not be reached; nothing is wrong with the account. */
@@ -96,9 +98,38 @@ export async function getProCloudSession(
     throw err;
   }
   if (!account) {
-    return stored.tier === 'paid' ? { status: 'signed_out' } : { status: 'not_pro' };
+    return { status: 'signed_out' };
   }
-  return account.tier === 'paid'
-    ? { status: 'active', accessToken: account.accessToken }
-    : { status: 'not_pro' };
+  if (account.tier === 'paid') {
+    return { status: 'active', accessToken: account.accessToken };
+  }
+  const remaining = account.trialImmerseRemaining ?? 0;
+  if (account.refreshToken && remaining > 0) {
+    return {
+      status: 'trial',
+      accessToken: account.accessToken,
+      refreshToken: account.refreshToken,
+      remaining,
+    };
+  }
+  return { status: 'not_pro' };
+}
+
+export async function recordTrialRemaining(
+  cloud: CloudContext,
+  refreshToken: string,
+  remaining: number,
+  limit: number,
+): Promise<void> {
+  await replaceStoredSessionIf(cloud.storage, refreshToken, (session) => {
+    if (session.tier === 'paid') return session;
+    // Replies from parallel page requests can arrive out of order.
+    const nextRemaining = session.trialImmerseLimit === limit
+      ? Math.min(remaining, session.trialImmerseRemaining ?? remaining)
+      : remaining;
+    if (nextRemaining === session.trialImmerseRemaining && limit === session.trialImmerseLimit) {
+      return session;
+    }
+    return { ...session, trialImmerseRemaining: nextRemaining, trialImmerseLimit: limit };
+  });
 }

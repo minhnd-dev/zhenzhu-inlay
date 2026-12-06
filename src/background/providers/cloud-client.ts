@@ -182,6 +182,8 @@ export const CloudSessionSchema = z.object({
   email: z.string().email().optional(),
   dailyWsdLimit: z.number().int().nonnegative(),
   dailyImmerseLimit: z.number().int().nonnegative().optional(),
+  trialImmerseRemaining: z.number().int().nonnegative().optional(),
+  trialImmerseLimit: z.number().int().nonnegative().optional(),
   subscriptionStatus: z.string().optional(),
   currentPeriodEnd: TimestampSchema.optional(),
   cancelAtPeriodEnd: z.boolean().optional(),
@@ -203,6 +205,8 @@ const ProAuthResponseSchema = z.object({
   email: z.string().email(),
   daily_wsd_limit: z.number().int().nonnegative(),
   daily_immerse_limit: z.number().int().nonnegative(),
+  trial_immerse_remaining: z.number().int().nonnegative().optional(),
+  trial_immerse_limit: z.number().int().nonnegative().optional(),
   subscription: ProSubscriptionWireSchema.optional(),
 });
 
@@ -233,6 +237,8 @@ const ProAccountResponseSchema = z.object({
     immerse_remaining: z.number().int().nonnegative(),
     immerse_limit: z.number().int().nonnegative(),
     resets_at: TimestampSchema,
+    trial_immerse_remaining: z.number().int().nonnegative().optional(),
+    trial_immerse_limit: z.number().int().nonnegative().optional(),
   }),
 });
 
@@ -439,19 +445,32 @@ async function clearStoredCloudSession(storage: StorageAreaLike | undefined): Pr
  * session that `expectedRefreshToken` belongs to. A sign-out or a new sign-in that finished while a
  * refresh was on the wire must win over the refresh's late answer.
  */
+const sessionUpdates = new WeakMap<StorageAreaLike, Promise<void>>();
+
 export async function replaceStoredSessionIf(
   storage: StorageAreaLike | undefined,
   expectedRefreshToken: string,
-  next: CloudSession | undefined,
+  next: CloudSession | undefined | ((current: CloudSession) => CloudSession),
 ): Promise<void> {
-  const current = await readStoredCloudSession(storage);
-  if (current?.refreshToken !== expectedRefreshToken) {
-    return;
-  }
-  if (next) {
-    await storage?.set({ [CLOUD_SESSION_STORAGE_KEY]: next });
-  } else {
-    await clearStoredCloudSession(storage);
+  if (!storage) return;
+  const update = async (): Promise<void> => {
+    const current = await readStoredCloudSession(storage);
+    if (current?.refreshToken !== expectedRefreshToken) return;
+    const replacement = typeof next === 'function' ? next(current) : next;
+    if (replacement === current) return;
+    if (replacement) {
+      await storage.set({ [CLOUD_SESSION_STORAGE_KEY]: replacement });
+    } else {
+      await clearStoredCloudSession(storage);
+    }
+  };
+  const previous = sessionUpdates.get(storage);
+  const pending = previous ? previous.then(update, update) : update();
+  sessionUpdates.set(storage, pending);
+  try {
+    await pending;
+  } finally {
+    if (sessionUpdates.get(storage) === pending) sessionUpdates.delete(storage);
   }
 }
 
@@ -1022,6 +1041,7 @@ const CloudImmerseResponseSchema = z.object({
     immerse_remaining: z.number().int().nonnegative(),
     immerse_limit: z.number().int().nonnegative(),
     resets_at: TimestampSchema,
+    is_trial: z.boolean().optional(),
   }),
 });
 
@@ -1041,6 +1061,7 @@ export interface CloudImmerseQuota {
   immerseRemaining: number;
   immerseLimit: number;
   resetsAt: string;
+  isTrial?: boolean;
 }
 
 export interface CloudImmerseResult {
@@ -1057,6 +1078,10 @@ function toProCloudSession(auth: z.infer<typeof ProAuthResponseSchema>): CloudSe
     email: auth.email,
     dailyWsdLimit: auth.daily_wsd_limit,
     dailyImmerseLimit: auth.daily_immerse_limit,
+    ...(auth.trial_immerse_remaining !== undefined
+      ? { trialImmerseRemaining: auth.trial_immerse_remaining }
+      : {}),
+    ...(auth.trial_immerse_limit !== undefined ? { trialImmerseLimit: auth.trial_immerse_limit } : {}),
     ...(auth.subscription
       ? {
           subscriptionStatus: auth.subscription.status,
@@ -1370,6 +1395,7 @@ export async function callCloudImmerse(
         res,
         nowFn(),
         'Sentence and Paragraph immersion need Inlay Pro or your own API key in Settings.',
+        'upgrade_pro',
       ),
     ...httpDeps(deps),
   });
@@ -1385,6 +1411,7 @@ export async function callCloudImmerse(
       immerseRemaining: body.quota.immerse_remaining,
       immerseLimit: body.quota.immerse_limit,
       resetsAt: body.quota.resets_at,
+      ...(body.quota.is_trial ? { isTrial: true } : {}),
     },
   };
 }

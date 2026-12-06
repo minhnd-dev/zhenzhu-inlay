@@ -912,6 +912,29 @@ describe('content controller lifecycle & edge-case regressions', () => {
     );
   });
 
+  it('waits for a hidden reading tab to become visible before requesting a Cloud sentence batch', async () => {
+    currentSettings = { ...currentSettings, depth: 3, translationProvider: 'inlay_cloud' };
+    document.body.innerHTML = '<p>Today we went to the library to borrow a book about languages.</p>';
+    const paragraph = document.querySelector('p');
+    if (!paragraph) throw new Error('Test paragraph not found');
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    try {
+      controller = startContentController();
+      await flushMicrotasks();
+      fakeIo?.trigger([paragraph]);
+      await vi.advanceTimersByTimeAsync(500);
+      const viewportMessage = expect.objectContaining({ type: 'PROCESS_VIEWPORT' });
+      expect(sendMessageSpy).not.toHaveBeenCalledWith(viewportMessage);
+
+      visibility.mockReturnValue('visible');
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(500);
+      expect(sendMessageSpy).toHaveBeenCalledWith(viewportMessage);
+    } finally {
+      visibility.mockRestore();
+    }
+  });
+
   it('serializes PROCESS_VIEWPORT batches so no concurrent request storm occurs on many blocks', async () => {
     const paragraphs = Array.from({ length: 14 }, (_, idx) =>
       `<p id="b${idx}">Paragraph ${idx}: I deposited cash at the bank and bought a fresh apple.</p>`,

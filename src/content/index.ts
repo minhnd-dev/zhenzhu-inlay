@@ -266,7 +266,7 @@ export function startContentController(): ContentControllerHandle {
       void sendRuntimeMessage({ type: 'OPEN_OPTIONS_PAGE' }).catch(() => {});
     },
     onOpenAiSettings: () => {
-      void sendRuntimeMessage({ type: 'OPEN_OPTIONS_PAGE', payload: { hash: 'ai' } }).catch(
+      void sendRuntimeMessage({ type: 'OPEN_OPTIONS_PAGE', payload: { hash: 'pro' } }).catch(
         () => {},
       );
     },
@@ -501,8 +501,13 @@ export function startContentController(): ContentControllerHandle {
     }
   }
 
+  function deferCloudSentenceBatch(): boolean {
+    return document.visibilityState === 'hidden' &&
+      settings.depth >= 3 && settings.translationProvider === 'inlay_cloud';
+  }
+
   function scheduleBatchFlush(): void {
-    if (!isActive || isBatchInFlight || batchTimer !== null) return;
+    if (!isActive || isBatchInFlight || batchTimer !== null || deferCloudSentenceBatch()) return;
     if (rateLimitResumeAt === Infinity) return;
     const now = Date.now();
     if (rateLimitResumeAt > now) {
@@ -516,7 +521,7 @@ export function startContentController(): ContentControllerHandle {
   }
 
   async function flushBatch(): Promise<void> {
-    if (!isActive || !pageLang || pendingQueue.size === 0 || isBatchInFlight) {
+    if (!isActive || !pageLang || pendingQueue.size === 0 || isBatchInFlight || deferCloudSentenceBatch()) {
       return;
     }
     if (rateLimitResumeAt === Infinity) {
@@ -967,6 +972,11 @@ export function startContentController(): ContentControllerHandle {
     }
   }
 
+  const onVisibilityChange = (): void => {
+    if (document.visibilityState === 'visible' && pendingQueue.size > 0) scheduleBatchFlush();
+  };
+  document.addEventListener('visibilitychange', onVisibilityChange);
+
   const onStorageChanged: Parameters<typeof chrome.storage.onChanged.addListener>[0] = (
     changes,
     areaName,
@@ -1112,6 +1122,7 @@ export function startContentController(): ContentControllerHandle {
       document.removeEventListener('focusout', onDelegatedFocusOut);
       document.removeEventListener('keydown', onGlobalKeyDown);
       document.removeEventListener('keyup', onGlobalKeyUp);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('blur', onWindowBlur);
       chrome.storage.onChanged.removeListener(onStorageChanged);
       chrome.runtime.onMessage.removeListener(onRuntimeMessage);

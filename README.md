@@ -4,6 +4,10 @@
 
 > The companion landing page (`apps/inlay-site`) and hosted backend proxy (`apps/inlay-cloud`) live in a separate repository; this repository contains only the open-source Chrome extension.
 
+## Free Cloud, Inlay Pro, and your own API key
+
+Inlay Free Cloud provides AI word lookups without an account. Sign in with email to try 10 Sentence i+1 translations. Inlay Pro pays for hosted Sentence and Paragraph translation. You can also use every immersion depth with your own supported provider or a compatible local model, without an Inlay subscription.
+
 ---
 
 ## Repository Layout

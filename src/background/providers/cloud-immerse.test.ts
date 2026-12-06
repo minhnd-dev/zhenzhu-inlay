@@ -145,6 +145,7 @@ describe("callCloudImmerse & fault injection", () => {
     ).rejects.toMatchObject({
       code: "forbidden",
       message: "Pro only.",
+      action: "upgrade_pro",
     });
   });
 

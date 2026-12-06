@@ -1,6 +1,7 @@
 <script lang="ts">
   import InlayMark from '../shared/InlayMark.svelte';
   import { onMount } from 'svelte';
+  import { getProCopy } from '../shared/pro-copy.js';
   import { getUiCopy } from '../shared/i18n.js';
   import { FILLED_ICONS, ICON_PATHS, type IconName } from '../shared/icons.js';
   import {
@@ -61,6 +62,7 @@
   let loading = $state(true);
   let bannerError = $state<string | null>(null);
   let retrying = $state(false);
+  let offeredDepth = $state<ImmersionDepth | null>(null);
 
   // Onboarding state
   let onboardTarget = $state<TargetLang>('zh');
@@ -70,6 +72,7 @@
   let onboardSaving = $state(false);
 
   const ui = $derived(getUiCopy(settings.nativeLang));
+  const proCopy = $derived(getProCopy(settings.nativeLang));
   const needsOnboarding = $derived(
     !loading && !settings.onboardingComplete && settings.level === 'none',
   );
@@ -114,11 +117,14 @@
         return ui.popup.noEligibleBlocks;
     }
   });
-  const showManagedFreeNotice = $derived(
-    settings.translationProvider === 'inlay_cloud' &&
-      settings.depth >= 3 &&
-      dashboard?.cloudTier !== 'paid',
-  );
+  const trialRemaining = $derived(dashboard?.trialImmerseRemaining ?? 0);
+  const showManagedFreeNotice = $derived(isLockedDepth(offeredDepth ?? settings.depth));
+
+  function isLockedDepth(depth: ImmersionDepth): boolean {
+    return settings.translationProvider === 'inlay_cloud' && dashboard?.cloudTier !== 'paid' &&
+      (depth === 4 || (depth === 3 && trialRemaining === 0));
+  }
+
   const levelBadgeText = $derived(
     formatLevelBadge(settings.targetLang, settings.level, ui.popup.customLevel),
   );
@@ -276,6 +282,11 @@
   }
 
   async function setDepth(depth: ImmersionDepth): Promise<void> {
+    if (isLockedDepth(depth)) {
+      offeredDepth = depth;
+      return;
+    }
+    offeredDepth = null;
     await patchSettings({ depth });
   }
 
@@ -327,13 +338,9 @@
     void chrome.runtime.openOptionsPage();
   }
 
-  function openAiSettings(): void {
-    const url = chrome.runtime.getURL('options.html#ai');
-    if (typeof chrome !== 'undefined' && chrome.tabs?.create) {
-      void chrome.tabs.create({ url });
-      return;
-    }
-    window.open(url, '_blank', 'noopener,noreferrer');
+  function openSettingsTab(hash: 'pro' | 'ai-byok'): void {
+    const url = chrome.runtime.getURL(`options.html#${hash}`);
+    void chrome.tabs.create({ url });
   }
 
   async function handleVerifyHuman(): Promise<void> {
@@ -595,7 +602,7 @@
               {ui.popup.verifyHumanBtn}
             </button>
           {:else if tabStatus.lastError.action === 'upgrade_pro'}
-            <button type="button" class="mini-btn mini-btn-accent" onclick={openAiSettings}>
+            <button type="button" class="mini-btn mini-btn-accent" onclick={() => openSettingsTab('pro')}>
               {ui.popup.viewProBtn}
             </button>
           {:else if tabStatus.lastError.retryable}
@@ -674,18 +681,22 @@
             onclick={() => void setDepth(step)}
           >
             <span class="depth-name">{ui.popup.depths[step].short}</span>
+            {#if isLockedDepth(step)}<span class="depth-pro">Pro</span>{/if}
           </button>
         {/each}
       </div>
 
       {#if showManagedFreeNotice}
-        <div class="callout-info">
-          <span>
-            {ui.popup.managedFreeCallout}
-          </span>
-          <button type="button" class="mini-btn mini-btn-accent" onclick={openAiSettings}>
-            {ui.popup.viewProBtn}
-          </button>
+        <div class="callout-info" aria-live="polite">
+          <span>{proCopy.popupPitch}</span>
+          <div class="upgrade-actions">
+            <button type="button" class="mini-btn mini-btn-accent" onclick={() => openSettingsTab('pro')}>
+              {proCopy.unlock}
+            </button>
+            <button type="button" class="mini-btn" onclick={() => openSettingsTab('ai-byok')}>
+              {proCopy.useKey}
+            </button>
+          </div>
         </div>
       {/if}
 
@@ -787,7 +798,7 @@
           </button>
         {/if}
         {#if usesInlayCloud(settings) && dashboard?.cloudTier !== 'paid'}
-          <button type="button" class="pro-pill" onclick={openAiSettings}>
+          <button type="button" class="pro-pill" onclick={() => openSettingsTab('pro')}>
             {ui.popup.proPill}
           </button>
         {/if}
@@ -1092,6 +1103,10 @@
     font-weight: 600;
     white-space: nowrap;
   }
+
+  .depth-pro { font-size: 9px; font-weight: 650; color: var(--inlay-cobalt-text); }
+
+  .upgrade-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 
   .callout-info {
     display: flex;
