@@ -1,0 +1,14 @@
+node_modules/
+dist/
+dist-dicts/
+coverage/
+.env
+.env.local
+*.log
+.DS_Store
+*.db
+*.db-wal
+*.db-shm
+
+# Cached open-source dictionary dumps & build artifacts (downloaded out-of-band)
+.dict-cache/

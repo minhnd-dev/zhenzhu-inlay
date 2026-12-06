@@ -1,0 +1,45 @@
+{
+  "name": "inlay-extension",
+  "version": "0.1.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "homepage": "https://inlay.zhenzhu.app",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/minhnd-dev/zhenzhu-inlay.git"
+  },
+  "type": "module",
+  "description": "Inlay (by Zhenzhu) — Adaptive i+1 Language Immersion Chrome Extension",
+  "scripts": {
+    "typecheck": "tsc --noEmit && svelte-check --tsconfig ./tsconfig.json",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "build": "node scripts/build.mjs",
+    "build:dev": "node scripts/build.mjs --dev",
+    "check:packs": "node scripts/dicts/v2/quality-gate.mjs public/packs src/shared/data/pack-manifest.json",
+    "eval:wsd": "node scripts/eval-wsd.mjs",
+    "eval:i1": "node scripts/eval-i1.mjs",
+    "eval:pack-e2e": "node scripts/eval-pack-e2e.mjs"
+  },
+  "dependencies": {
+    "idb": "^8.0.3",
+    "ts-fsrs": "^5.2.3",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.27.0",
+    "@sveltejs/vite-plugin-svelte": "^5.0.3",
+    "@types/chrome": "^0.0.320",
+    "eslint": "^9.27.0",
+    "eslint-plugin-svelte": "^3.9.0",
+    "fake-indexeddb": "^6.0.1",
+    "globals": "^16.1.0",
+    "jsdom": "^26.1.0",
+    "svelte": "^5.30.0",
+    "svelte-check": "^4.2.0",
+    "typescript": "^5.8.3",
+    "typescript-eslint": "^8.33.1",
+    "vite": "^6.3.5",
+    "vitest": "^3.1.4"
+  }
+}

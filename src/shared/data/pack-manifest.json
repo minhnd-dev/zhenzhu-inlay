@@ -1,0 +1,29 @@
+{
+  "v": 2,
+  "packs": {
+    "core-ja": {
+      "version": "bcc2a76dc464",
+      "file": "packs/core-ja.json.gz",
+      "sha256": "bcc2a76dc4640c640fcfd007b1cec90fde7f041ba3f2bd9279a23014ff169535",
+      "rawBytes": 425069,
+      "gzBytes": 153283,
+      "itemCount": 7611
+    },
+    "en-to-ja": {
+      "version": "c854b5e1e428",
+      "file": "packs/en-to-ja.json.gz",
+      "sha256": "c854b5e1e42823d382d196457140326aa9f397c8e0d72de1db694ba9149f2ebe",
+      "rawBytes": 786844,
+      "gzBytes": 277639,
+      "itemCount": 7428
+    },
+    "ja-to-en": {
+      "version": "ba17bc8438b2",
+      "file": "packs/ja-to-en.json.gz",
+      "sha256": "ba17bc8438b2a591739df27febd55fb66b891aeb1b5ab50db5e1cbbc30778227",
+      "rawBytes": 725381,
+      "gzBytes": 233818,
+      "itemCount": 6689
+    }
+  }
+}
