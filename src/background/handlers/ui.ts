@@ -7,12 +7,20 @@ import { toExtensionErrorResponse } from '../responses.js';
 import type { MessageOf } from './context.js';
 
 export async function handleOpenOptionsPage(
-  _msg: MessageOf<'OPEN_OPTIONS_PAGE'>,
+  msg: MessageOf<'OPEN_OPTIONS_PAGE'>,
   deps: BackgroundDeps,
 ): Promise<ExtensionResponse> {
+  const hash = msg.payload?.hash;
   try {
     if (deps.openOptionsPage) {
-      await deps.openOptionsPage();
+      await deps.openOptionsPage(hash);
+    } else if (hash && typeof chrome !== 'undefined' && chrome.runtime?.getURL) {
+      const url = chrome.runtime.getURL(`options.html#${hash}`);
+      if (deps.createTab) {
+        await deps.createTab(url);
+      } else if (chrome.tabs?.create) {
+        await chrome.tabs.create({ url });
+      }
     } else if (typeof chrome !== 'undefined' && chrome.runtime?.openOptionsPage) {
       await chrome.runtime.openOptionsPage();
     }

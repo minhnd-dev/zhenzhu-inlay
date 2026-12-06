@@ -11,6 +11,7 @@ export function toBlockTransformError(err: unknown): BlockTransformError {
       message: err.message,
       retryable: err.retryable,
       ...(err.retryAfterMs !== undefined ? { retryAfterMs: err.retryAfterMs } : {}),
+      ...(err.action !== undefined ? { action: err.action } : {}),
     };
   }
   return {

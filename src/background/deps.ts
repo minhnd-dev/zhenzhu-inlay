@@ -24,6 +24,8 @@ export interface BackgroundDeps {
   /** Who sent the message. Required so no entry point gets full access by leaving it out. */
   sender: MessageSenderContext;
   action?: ActionBadgeApi;
-  openOptionsPage?: () => Promise<void> | void;
+  openOptionsPage?: (hash?: string) => Promise<void> | void;
+  createTab?: (url: string) => Promise<void> | void;
+  removeTab?: (tabId: number) => Promise<void> | void;
   loadPacks?: typeof loadLanguagePacks;
 }

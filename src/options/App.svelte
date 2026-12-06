@@ -189,6 +189,8 @@
 
   // Inlay Pro account & Polar billing state
   const SIGNED_OUT_ACCOUNT: ProAccountInfo = { signedIn: false, tier: 'free', hasBillingPortal: false };
+  let cloudSessionVerified = $state(false);
+  let verifyingHuman = $state(false);
   let proAccount = $state<ProAccountInfo | null>(null);
   let proBusy = $state(false);
   let proError = $state<string | null>(null);
@@ -385,9 +387,11 @@
       const raw = await chrome.storage.local.get(CLOUD_SESSION_STORAGE_KEY);
       const parsed = CloudSessionSchema.safeParse(raw[CLOUD_SESSION_STORAGE_KEY]);
       if (!parsed.success) {
+        cloudSessionVerified = false;
         return;
       }
       const s = parsed.data;
+      cloudSessionVerified = Date.parse(s.expiresAt) > Date.now();
       if (!s.refreshToken) {
         return;
       }
@@ -427,9 +431,13 @@
         settings = loadedSettings;
         noteStoredKeys(settings);
         showSplitProviders = settings.wordSenseProvider !== settings.translationProvider;
-        if (typeof window !== 'undefined' && window.location.hash === '#vocab-study') {
-          activeTab = 'vocab';
-          vocabSubTab = 'study';
+        if (typeof window !== 'undefined') {
+          if (window.location.hash === '#vocab-study') {
+            activeTab = 'vocab';
+            vocabSubTab = 'study';
+          } else if (window.location.hash === '#ai') {
+            activeTab = 'ai';
+          }
         }
       } catch {
         errorBanner = ui.options.loadError;
@@ -453,16 +461,41 @@
       }
     })();
 
-    // Coming back from the checkout tab (or any other) re-reads the plan, so Pro shows up by itself.
+    // Coming back from the checkout or verification tab re-reads the session automatically.
     const onVisible = (): void => {
-      if (document.visibilityState === 'visible' && activeTab === 'ai' && proAccount?.signedIn) {
-        void refreshProAccount();
+      if (document.visibilityState === 'visible' && activeTab === 'ai') {
+        void (async () => {
+          await hydrateCachedProAccount();
+          verifyingHuman = false;
+          if (proAccount?.signedIn) {
+            await refreshProAccount();
+          }
+        })();
       }
     };
     document.addEventListener('visibilitychange', onVisible);
 
+    const onStorageChanged: Parameters<typeof chrome.storage.onChanged.addListener>[0] = (
+      changes,
+      areaName,
+    ) => {
+      if (areaName !== 'local' || !changes[CLOUD_SESSION_STORAGE_KEY]) {
+        return;
+      }
+      void (async () => {
+        const wasVerifying = verifyingHuman;
+        await hydrateCachedProAccount();
+        if (wasVerifying && cloudSessionVerified) {
+          verifyingHuman = false;
+          showToast(ui.options.freeCloudVerifiedToast);
+        }
+      })();
+    };
+    chrome.storage?.onChanged?.addListener(onStorageChanged);
+
     return () => {
       document.removeEventListener('visibilitychange', onVisible);
+      chrome.storage?.onChanged?.removeListener(onStorageChanged);
       cancelPendingSearch();
       if (toastTimer !== null) {
         clearTimeout(toastTimer);
@@ -531,6 +564,21 @@
     proDevCodeHint = null;
     confirmingDeleteAccount = false;
     proAwaitingCheckout = false;
+  }
+
+  async function handleVerifyCloudHuman(): Promise<void> {
+    verifyingHuman = true;
+    testResult = null;
+    try {
+      const res = await sendBg({ type: 'OPEN_CLOUD_TURNSTILE' });
+      if (!res.ok) {
+        verifyingHuman = false;
+        testResult = { ok: false, latencyMs: 0, error: res.error.message };
+      }
+    } catch {
+      verifyingHuman = false;
+      testResult = { ok: false, latencyMs: 0, error: ui.options.bgWorkerError };
+    }
   }
 
   function openExternalPage(url: string): void {
@@ -2965,6 +3013,38 @@
     {/snippet}
 
     <!-- Signing in comes first: a purchase is tied to the signed-in account, so Pro turns on by itself. -->
+    {#snippet freeCloudVerifyCard()}
+      <div class="free-cloud-card">
+        <div class="pro-callout-head">
+          <strong>{ui.options.freeCloudTitle}</strong>
+          {#if cloudSessionVerified}
+            <span class="badge-chip badge-chip-pro">{ui.options.freeCloudVerifiedBadge}</span>
+          {:else}
+            <span class="badge-chip">{ui.options.freeCloudUnverifiedBadge}</span>
+          {/if}
+        </div>
+        <p class="muted">{ui.options.freeCloudDesc}</p>
+        {#if !cloudSessionVerified}
+          <div class="row-actions">
+            <button
+              type="button"
+              class="btn btn-primary"
+              disabled={verifyingHuman}
+              onclick={() => void handleVerifyCloudHuman()}
+            >
+              {@render icon('sparkles', 14)}
+              <span>
+                {verifyingHuman ? ui.options.freeCloudVerifyingBtn : ui.options.freeCloudVerifyBtn}
+              </span>
+            </button>
+          </div>
+          {#if verifyingHuman}
+            <p class="hint" role="status">{ui.options.freeCloudWaitingHint}</p>
+          {/if}
+        {/if}
+      </div>
+    {/snippet}
+
     {#snippet proSignInForm()}
       <form
         class="pro-inline-form"
@@ -2973,7 +3053,6 @@
           void (proCodeSent ? handleProVerifyMagicLogin() : handleProStartMagicLogin());
         }}
       >
-        <p class="hint">{ui.options.proSignInIntro}</p>
         <div class="field">
           <label for="pro-signin-email">{ui.options.proEmailLabel}</label>
           <div class="inline-field-row">
@@ -3063,6 +3142,10 @@
 
         {#if !showSplitProviders}
           {#if isCloudMode}
+            {#if !proAccount?.signedIn}
+              {@render freeCloudVerifyCard()}
+            {/if}
+
             <div class="pro-callout">
               <div class="pro-callout-head">
                 <strong>{ui.options.proTitle}</strong>
@@ -3077,6 +3160,15 @@
                 {@render proSignedInAccount(proAccount)}
               {:else}
                 <p class="muted">{ui.options.proDesc}</p>
+                <ul class="pro-highlights">
+                  {#each ui.options.proHighlights as point (point)}
+                    <li>{point}</li>
+                  {/each}
+                </ul>
+                <div class="pro-steps">
+                  <p class="hint">{ui.options.proStep1Hint}</p>
+                  <p class="hint">{ui.options.proStep2Hint}</p>
+                </div>
                 {@render proSignInForm()}
               {/if}
 
@@ -3224,6 +3316,8 @@
                   {#if wordSenseLlm}
                     {@render baseUrlField('wordSense', wordSenseLlm)}
                   {/if}
+                {:else if !proAccount?.signedIn}
+                  {@render freeCloudVerifyCard()}
                 {/if}
               </section>
 
@@ -4302,6 +4396,42 @@
 
   .badge-muted {
     color: var(--inlay-ink-muted);
+  }
+
+  .badge-chip-pro {
+    background: var(--inlay-cobalt-pale);
+    border-color: rgba(35, 98, 209, 0.28);
+    color: var(--inlay-cobalt-text);
+  }
+
+  .free-cloud-card {
+    padding: 11px 13px;
+    border-radius: 10px;
+    border: 1px solid var(--inlay-border-strong);
+    background: var(--inlay-surface);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .pro-highlights {
+    margin: 4px 0 2px;
+    padding-left: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    font-size: 12.5px;
+    color: var(--inlay-ink-soft);
+  }
+
+  .pro-steps {
+    margin-top: 4px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: var(--inlay-surface-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
   }
 
 

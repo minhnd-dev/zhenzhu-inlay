@@ -13,6 +13,7 @@
   } from '../shared/languages.js';
   import {
     BYOK_PROVIDER_PRESETS,
+    CLOUD_SESSION_STORAGE_KEY,
     DEFAULT_SETTINGS,
     getSettings,
     isHostDisabled,
@@ -227,6 +228,26 @@
         loading = false;
       }
     })();
+
+    const onStorageChanged: Parameters<typeof chrome.storage.onChanged.addListener>[0] = (
+      changes,
+      areaName,
+    ) => {
+      if (areaName !== 'local' || !changes[CLOUD_SESSION_STORAGE_KEY]) {
+        return;
+      }
+      void refreshDashboard();
+      if (
+        tabStatus.lastError?.action === 'verify_human' ||
+        tabStatus.lastError?.action === 'upgrade_pro'
+      ) {
+        void handleRetryTab();
+      }
+    };
+    chrome.storage?.onChanged?.addListener(onStorageChanged);
+    return () => {
+      chrome.storage?.onChanged?.removeListener(onStorageChanged);
+    };
   });
 
   async function patchSettings(patch: Partial<Settings>): Promise<void> {
@@ -304,6 +325,27 @@
 
   function openOptions(): void {
     void chrome.runtime.openOptionsPage();
+  }
+
+  function openAiSettings(): void {
+    const url = chrome.runtime.getURL('options.html#ai');
+    if (typeof chrome !== 'undefined' && chrome.tabs?.create) {
+      void chrome.tabs.create({ url });
+      return;
+    }
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }
+
+  async function handleVerifyHuman(): Promise<void> {
+    bannerError = null;
+    try {
+      const res = await sendBg({ type: 'OPEN_CLOUD_TURNSTILE' });
+      if (!res.ok) {
+        bannerError = res.error.message;
+      }
+    } catch {
+      bannerError = ui.popup.loadError;
+    }
   }
 
   function openOnboardingGuide(): void {
@@ -524,17 +566,39 @@
           <span class="inline-icon">{@render icon('alert', 14)}</span>
           <div class="alert-text">
             <strong>
-              {errorGuidance?.title ??
-                (tabStatus.lastError.code === 'rate_limited'
-                  ? ui.popup.limitReached
-                  : ui.popup.aiPaused)}
+              {tabStatus.lastError.action === 'verify_human'
+                ? ui.toast.verifyHumanTitle
+                : tabStatus.lastError.action === 'upgrade_pro'
+                  ? ui.toast.upgradeProTitle
+                  : (errorGuidance?.title ??
+                    (tabStatus.lastError.code === 'rate_limited'
+                      ? ui.popup.limitReached
+                      : ui.popup.aiPaused))}
             </strong>
-            <span>{errorDetailText}</span>
+            <span>
+              {tabStatus.lastError.action === 'verify_human'
+                ? ui.toast.verifyHumanDetail
+                : tabStatus.lastError.action === 'upgrade_pro'
+                  ? ui.toast.upgradeProDetail
+                  : errorDetailText}
+            </span>
             <span class="alert-safe">{ui.toast.dataSafeNote}</span>
           </div>
         </div>
         <div class="alert-actions">
-          {#if tabStatus.lastError.retryable}
+          {#if tabStatus.lastError.action === 'verify_human'}
+            <button
+              type="button"
+              class="mini-btn mini-btn-accent"
+              onclick={() => void handleVerifyHuman()}
+            >
+              {ui.popup.verifyHumanBtn}
+            </button>
+          {:else if tabStatus.lastError.action === 'upgrade_pro'}
+            <button type="button" class="mini-btn mini-btn-accent" onclick={openAiSettings}>
+              {ui.popup.viewProBtn}
+            </button>
+          {:else if tabStatus.lastError.retryable}
             <button
               type="button"
               class="mini-btn"
@@ -545,7 +609,7 @@
               <span>{retrying ? ui.popup.retrying : ui.popup.retry}</span>
             </button>
           {/if}
-          {#if tabStatus.lastError.code === 'unauthenticated' || tabStatus.lastError.code === 'forbidden' || tabStatus.lastError.code === 'rate_limited' || tabStatus.lastError.code === 'unavailable' || tabStatus.lastError.code === 'invalid_request' || tabStatus.lastError.code === 'not_found'}
+          {#if tabStatus.lastError.action !== 'upgrade_pro' && (tabStatus.lastError.code === 'unauthenticated' || tabStatus.lastError.code === 'forbidden' || tabStatus.lastError.code === 'rate_limited' || tabStatus.lastError.code === 'unavailable' || tabStatus.lastError.code === 'invalid_request' || tabStatus.lastError.code === 'not_found')}
             <button type="button" class="mini-btn mini-btn-accent" onclick={openOptions}>
               {ui.popup.settings}
             </button>
@@ -619,8 +683,8 @@
           <span>
             {ui.popup.managedFreeCallout}
           </span>
-          <button type="button" class="mini-btn mini-btn-accent" onclick={openOptions}>
-            {ui.popup.openSettings}
+          <button type="button" class="mini-btn mini-btn-accent" onclick={openAiSettings}>
+            {ui.popup.viewProBtn}
           </button>
         </div>
       {/if}
@@ -720,6 +784,11 @@
             onclick={openDueVocab}
           >
             {ui.popup.duePill(dashboard?.dueCount ?? 0)}
+          </button>
+        {/if}
+        {#if usesInlayCloud(settings) && dashboard?.cloudTier !== 'paid'}
+          <button type="button" class="pro-pill" onclick={openAiSettings}>
+            {ui.popup.proPill}
           </button>
         {/if}
       </div>
@@ -1249,6 +1318,23 @@
 
   .due-pill:hover {
     border-color: var(--inlay-amber-text);
+  }
+
+  .pro-pill {
+    appearance: none;
+    border: 1px solid rgba(35, 98, 209, 0.28);
+    background: var(--inlay-cobalt-pale);
+    color: var(--inlay-cobalt-text);
+    border-radius: 999px;
+    padding: 2px 9px;
+    font-size: 11.5px;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .pro-pill:hover {
+    border-color: var(--inlay-cobalt-text);
   }
 
   .link-btn {

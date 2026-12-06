@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { ErrorCode } from './errors.js';
+import type { ErrorAction, ErrorCode } from './errors.js';
 
 export type SourceLang = 'en' | 'zh' | 'ja' | 'ko';
 export type NativeLang = 'en' | 'vi' | 'zh' | 'ja' | 'ko' | 'es';
@@ -225,6 +225,7 @@ export interface BlockTransformError {
   message: string;
   retryable: boolean;
   retryAfterMs?: number;
+  action?: ErrorAction;
 }
 
 export interface BlockTransformResult {
@@ -401,6 +402,18 @@ export type ExtensionMessage =
     }
   | {
       type: 'OPEN_OPTIONS_PAGE';
+      payload?: {
+        hash?: 'ai' | 'vocab-study';
+      };
+    }
+  | {
+      type: 'OPEN_CLOUD_TURNSTILE';
+    }
+  | {
+      type: 'COMPLETE_CLOUD_TURNSTILE';
+      payload: {
+        turnstileToken: string;
+      };
     }
   | {
       type: 'SET_TAB_STATUS_BADGE';
@@ -468,6 +481,7 @@ export interface DashboardStatePayload {
     configuredKeys: KeySlot[];
   };
   cloudTier?: 'free' | 'paid';
+  cloudSessionVerified?: boolean;
   knownCount: number;
   dueCount: number;
   studyCount: number;
@@ -593,6 +607,14 @@ export type ExtensionResponseDataByType = {
   };
   OPEN_OPTIONS_PAGE: {
     opened: boolean;
+  };
+  OPEN_CLOUD_TURNSTILE: {
+    opened: boolean;
+  };
+  COMPLETE_CLOUD_TURNSTILE: {
+    verified: boolean;
+    alreadySignedIn?: boolean;
+    dailyWsdLimit?: number;
   };
   SET_TAB_STATUS_BADGE: {
     updated: boolean;
@@ -936,6 +958,20 @@ export const ExtensionMessageSchema: z.ZodType<ExtensionMessage> = z.discriminat
   }),
   z.object({
     type: z.literal('OPEN_OPTIONS_PAGE'),
+    payload: z
+      .object({
+        hash: z.enum(['ai', 'vocab-study']).optional(),
+      })
+      .optional(),
+  }),
+  z.object({
+    type: z.literal('OPEN_CLOUD_TURNSTILE'),
+  }),
+  z.object({
+    type: z.literal('COMPLETE_CLOUD_TURNSTILE'),
+    payload: z.object({
+      turnstileToken: z.string().trim().min(1).max(4096),
+    }),
   }),
   z.object({
     type: z.literal('SET_TAB_STATUS_BADGE'),

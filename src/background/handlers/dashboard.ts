@@ -58,6 +58,7 @@ export async function handleGetDashboardState(
         configuredKeys: configuredKeySlots(settings),
       },
       ...(cloudTier ? { cloudTier } : {}),
+      cloudSessionVerified: Boolean(cloudTier),
       knownCount,
       dueCount,
       studyCount,

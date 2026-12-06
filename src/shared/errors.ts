@@ -8,6 +8,8 @@ export type ErrorCode =
   | 'unavailable'
   | 'internal';
 
+export type ErrorAction = 'verify_human' | 'upgrade_pro';
+
 export interface FieldError {
   field: string;
   reason: string;
@@ -19,6 +21,7 @@ export interface InlayErrorOptions {
   retryAfterMs?: number;
   fields?: FieldError[];
   requestId?: string;
+  action?: ErrorAction;
   cause?: unknown;
 }
 
@@ -48,6 +51,7 @@ export class InlayError extends Error {
   readonly retryAfterMs?: number;
   readonly fields?: FieldError[];
   readonly requestId?: string;
+  readonly action?: ErrorAction;
 
   constructor(code: ErrorCode, message: string, options: InlayErrorOptions = {}) {
     super(message, options.cause !== undefined ? { cause: options.cause } : undefined);
@@ -65,6 +69,9 @@ export class InlayError extends Error {
     }
     if (options.requestId !== undefined) {
       this.requestId = options.requestId;
+    }
+    if (options.action !== undefined) {
+      this.action = options.action;
     }
   }
 }

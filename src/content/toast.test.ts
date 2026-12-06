@@ -243,4 +243,46 @@ describe('in-page Shadow DOM error toast', () => {
 
     toast.destroy();
   });
+
+  it('renders 1-click Verify human CTA and View Inlay Pro CTA for actionable cloud errors', () => {
+    const onVerifyHuman = vi.fn();
+    const onOpenSettings = vi.fn();
+    const onOpenAiSettings = vi.fn();
+    const toast = createToastController({
+      getNativeLang: () => 'en',
+      onVerifyHuman,
+      onOpenSettings,
+      onOpenAiSettings,
+    });
+
+    toast.showError({
+      code: 'forbidden',
+      message: 'Turnstile required',
+      retryable: false,
+      action: 'verify_human',
+    });
+
+    const shadow = document.getElementById(TOAST_HOST_ID)!.shadowRoot!;
+    expect(toast.isVisible()).toBe(true);
+    expect(shadow.querySelector('.toast-title')?.textContent).toBe('Quick human check needed');
+    const verifyBtn = shadow.querySelector<HTMLButtonElement>('.btn-verify')!;
+    expect(verifyBtn.textContent).toContain('Verify human');
+    verifyBtn.click();
+    expect(onVerifyHuman).toHaveBeenCalledTimes(1);
+
+    // Distinct action ('upgrade_pro') under same code ('forbidden') MUST still surface!
+    toast.showError({
+      code: 'forbidden',
+      message: 'Inlay Pro required',
+      retryable: false,
+      action: 'upgrade_pro',
+    });
+    expect(shadow.querySelector('.toast-title')?.textContent).toBe('Inlay Pro or API key needed');
+    const proBtn = shadow.querySelector<HTMLButtonElement>('.btn-settings')!;
+    expect(proBtn.textContent).toContain('View Inlay Pro');
+    proBtn.click();
+    expect(onOpenAiSettings).toHaveBeenCalledTimes(1);
+
+    toast.destroy();
+  });
 });

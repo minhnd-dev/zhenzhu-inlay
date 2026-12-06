@@ -1,7 +1,7 @@
 import { z } from 'zod';
-import { InlayError, type ErrorCode } from '../../shared/errors.js';
+import { InlayError, type ErrorAction, type ErrorCode } from '../../shared/errors.js';
 import { logger } from '../../shared/logger.js';
-import type { StorageAreaLike } from '../../shared/settings.js';
+import { CLOUD_SESSION_STORAGE_KEY, type StorageAreaLike } from '../../shared/settings.js';
 import {
   NativeLangSchema,
   ProficiencyLevelSchema,
@@ -31,7 +31,7 @@ export const MAX_CLOUD_IMMERSE_SENTENCES = 12;
 export const MAX_CLOUD_IMMERSE_SENTENCE_CHARS = 600;
 const MAX_CLOUD_IMMERSE_DUE_HINTS = 10;
 const MAX_CLOUD_IMMERSE_DUE_HINT_CHARS = 32;
-export const CLOUD_SESSION_STORAGE_KEY = 'inlay_cloud_session';
+export { CLOUD_SESSION_STORAGE_KEY };
 const CLOUD_SESSION_EXPIRY_BUFFER_MS = 5 * 60 * 1000;
 /** A signed-in account session this close to expiry is refreshed before use. */
 export const PRO_SESSION_REFRESH_WINDOW_MS = 2 * 60 * 60 * 1000;
@@ -319,6 +319,7 @@ async function parseAndThrowCloudError(
   response: Response,
   nowMs: number,
   fallbackForbiddenMessage: string = 'Permission denied by Inlay Cloud.',
+  actionOn403?: ErrorAction,
 ): Promise<never> {
   const retryAfterMs = parseRetryAfterMs(response.headers.get('Retry-After'), nowMs);
   let parsedBody: unknown;
@@ -338,6 +339,7 @@ async function parseAndThrowCloudError(
       ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
       ...(err.fields !== undefined ? { fields: err.fields } : {}),
       ...(err.request_id !== undefined ? { requestId: err.request_id } : {}),
+      ...(code === 'forbidden' && actionOn403 !== undefined ? { action: actionOn403 } : {}),
     });
   }
 
@@ -357,6 +359,7 @@ async function parseAndThrowCloudError(
     throw new InlayError('forbidden', fallbackForbiddenMessage, {
       httpStatus: 403,
       retryable: false,
+      ...(actionOn403 !== undefined ? { action: actionOn403 } : {}),
     });
   }
 
@@ -490,6 +493,7 @@ export async function requestAnonymousSession(
         res,
         nowFn(),
         'Turnstile verification is required for Managed Free Cloud. Switch to BYOK or provide a valid Turnstile token.',
+        'verify_human',
       ),
     ...httpDeps(deps),
   });

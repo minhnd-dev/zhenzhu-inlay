@@ -120,6 +120,7 @@ export function usesInlayCloud(settings: Pick<Settings, 'wordSenseProvider' | 't
 }
 
 export const SETTINGS_STORAGE_KEY = 'inlay_settings';
+export const CLOUD_SESSION_STORAGE_KEY = 'inlay_cloud_session';
 /** The raw v1 object, copied once before the first v2 write so nothing is lost by the migration. */
 export const SETTINGS_V1_BACKUP_STORAGE_KEY = 'inlay_settings_v1_backup';
 

@@ -2,12 +2,15 @@ import { getUiCopy } from '../shared/i18n.js';
 import { isSupportedImmersionPair } from '../shared/languages.js';
 import { createLogger } from '../shared/logger.js';
 import {
+  CLOUD_SESSION_STORAGE_KEY,
   DEFAULT_SETTINGS,
   getSettings,
   isHostDisabled,
+  MANAGED_CLOUD_BASE_URL,
   parseSettings,
   SETTINGS_STORAGE_KEY,
 } from '../shared/settings.js';
+import { isCloudTurnstileUrl } from '../shared/turnstile.js';
 import type {
   BlockTransformError,
   BlockTransformResult,
@@ -37,6 +40,7 @@ import {
 import { detectPageLanguage, extractViewportBlockText } from './lang-detect.js';
 import { createOverlayController, type OverlayController } from './overlay.js';
 import { createToastController, TOAST_HOST_ID, type ToastController } from './toast.js';
+import { attachTurnstileBridge } from './turnstile-bridge.js';
 import { errorName, InlayError } from '../shared/errors.js';
 import { unwrapResponse } from '../shared/extension-response.js';
 
@@ -114,6 +118,24 @@ export interface ContentControllerHandle {
 }
 
 export function startContentController(): ContentControllerHandle {
+  if (
+    typeof window !== 'undefined' &&
+    isCloudTurnstileUrl(window.location.href, MANAGED_CLOUD_BASE_URL)
+  ) {
+    const detachBridge = attachTurnstileBridge({
+      sendComplete: (turnstileToken) =>
+        sendRuntimeMessage({
+          type: 'COMPLETE_CLOUD_TURNSTILE',
+          payload: { turnstileToken },
+        }),
+    });
+    return {
+      destroy(): void {
+        detachBridge();
+      },
+    };
+  }
+
   let settings: Settings = { ...DEFAULT_SETTINGS };
   let pageLang: SourceLang | null = null;
   let lastError: BlockTransformError | null = null;
@@ -242,6 +264,14 @@ export function startContentController(): ContentControllerHandle {
     },
     onOpenSettings: () => {
       void sendRuntimeMessage({ type: 'OPEN_OPTIONS_PAGE' }).catch(() => {});
+    },
+    onOpenAiSettings: () => {
+      void sendRuntimeMessage({ type: 'OPEN_OPTIONS_PAGE', payload: { hash: 'ai' } }).catch(
+        () => {},
+      );
+    },
+    onVerifyHuman: () => {
+      void sendRuntimeMessage({ type: 'OPEN_CLOUD_TURNSTILE' }).catch(() => {});
     },
   });
 
@@ -941,7 +971,20 @@ export function startContentController(): ContentControllerHandle {
     changes,
     areaName,
   ) => {
-    if (areaName !== 'local' || !changes[SETTINGS_STORAGE_KEY]) {
+    if (areaName !== 'local') {
+      return;
+    }
+    if (
+      changes[CLOUD_SESSION_STORAGE_KEY]?.newValue &&
+      (lastError?.action === 'verify_human' || lastError?.action === 'upgrade_pro')
+    ) {
+      lastError = null;
+      toast.resetSession();
+      toast.hide();
+      void startOrRestartImmersion({ flushNow: true });
+      return;
+    }
+    if (!changes[SETTINGS_STORAGE_KEY]) {
       return;
     }
     const prev = settings;

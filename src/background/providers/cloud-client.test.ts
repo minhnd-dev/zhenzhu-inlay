@@ -422,6 +422,7 @@ describe('cloud-client & fault injection', () => {
       code: 'forbidden',
       httpStatus: 403,
       retryable: false,
+      action: 'verify_human',
     });
   });
 

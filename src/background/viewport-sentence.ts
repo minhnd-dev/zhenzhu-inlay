@@ -254,6 +254,7 @@ async function resolveProTranslator(
       throw new InlayError(
         'forbidden',
         'Sentence and Paragraph immersion require Inlay Pro or your own API key in Settings.',
+        { action: 'upgrade_pro' },
       );
     default: {
       const exhaustive: never = session;

@@ -96,6 +96,9 @@ export interface PopupCopy {
   depths: Record<ImmersionDepth, { label: string; short: string; desc: string }>;
   managedFreeCallout: string;
   openSettings: string;
+  verifyHumanBtn: string;
+  viewProBtn: string;
+  proPill: string;
   offlineFallbackTitle: string;
   offlineFallbackDetail: string;
   style: string;
@@ -338,6 +341,17 @@ export interface OptionsCopy {
   proBadge: string;
   proFreeBadge: string;
   proDesc: string;
+  proHighlights: readonly [string, string, string];
+  proStep1Hint: string;
+  proStep2Hint: string;
+  freeCloudTitle: string;
+  freeCloudDesc: string;
+  freeCloudVerifiedBadge: string;
+  freeCloudUnverifiedBadge: string;
+  freeCloudVerifyBtn: string;
+  freeCloudVerifyingBtn: string;
+  freeCloudWaitingHint: string;
+  freeCloudVerifiedToast: string;
   proUpgradeMonthly: string;
   proUpgradeAnnual: string;
   proEmailLabel: string;
@@ -417,6 +431,12 @@ export interface ToastCopy {
   dailyLimitDetail: string;
   offlineFallbackTitle: string;
   offlineFallbackDetail: string;
+  verifyHumanTitle: string;
+  verifyHumanDetail: string;
+  verifyHumanBtn: string;
+  upgradeProTitle: string;
+  upgradeProDetail: string;
+  upgradeProBtn: string;
   byCode: Record<ErrorCode, { title: string; detail: string }>;
 }
 
@@ -555,8 +575,11 @@ const EN_COPY: UiCopy = {
       },
     },
     managedFreeCallout:
-      'Sentence and Paragraph depths require Inlay Pro or your own API key (BYOK).',
+      'Sentence and Paragraph modes require Inlay Pro ($4.99/mo or $39/yr) or your own API key (BYOK).',
     openSettings: 'Open Settings',
+    verifyHumanBtn: 'Verify human',
+    viewProBtn: 'View Inlay Pro',
+    proPill: 'Inlay Pro',
     offlineFallbackTitle: 'Basic offline mode',
     offlineFallbackDetail:
       'Daily free AI limit reached — common words still translate locally. Add an API key in Settings for full AI context.',
@@ -899,8 +922,24 @@ const EN_COPY: UiCopy = {
     },
     proTitle: 'Inlay Pro',
     proBadge: 'Active',
-    proFreeBadge: 'Monthly or Annual',
+    proFreeBadge: '$4.99/mo · $39/yr',
     proDesc: 'Unlock cloud Sentence i+1 & Paragraph immersion with zero API key setup (up to 5 browsers).',
+    proHighlights: [
+      'Sentence i+1 & Paragraph cloud immersion (up to 1,200 sentences/day)',
+      'Zero API keys needed — works across up to 5 browsers',
+      'Word mode stays free with no account (or use your own API key anytime)',
+    ],
+    proStep1Hint: '1. Enter your email for a 6-digit login code (no password needed).',
+    proStep2Hint:
+      '2. Once signed in, pick Monthly ($4.99/mo) or Annual ($39/yr · Save 35%) — or an existing Pro plan activates automatically.',
+    freeCloudTitle: 'Free Cloud · Word mode',
+    freeCloudDesc: 'No account needed. Quick human check unlocks up to 100 word lookups/day.',
+    freeCloudVerifiedBadge: 'Verified',
+    freeCloudUnverifiedBadge: 'Verification needed',
+    freeCloudVerifyBtn: 'Verify human (free)',
+    freeCloudVerifyingBtn: 'Waiting for verification…',
+    freeCloudWaitingHint: 'Complete the check in the opened tab — it will close automatically.',
+    freeCloudVerifiedToast: 'Human verification complete — Inlay Free Cloud is ready.',
     proUpgradeMonthly: 'Upgrade Monthly ($4.99/mo)',
     proUpgradeAnnual: 'Annual ($39/yr · Save 35%)',
     proEmailLabel: 'Email',
@@ -1002,6 +1041,12 @@ const EN_COPY: UiCopy = {
     offlineFallbackTitle: 'Using basic offline mode',
     offlineFallbackDetail:
       'Daily free AI limit reached — common words still translate locally. Add an API key in Settings for full AI context.',
+    verifyHumanTitle: 'Quick human check needed',
+    verifyHumanDetail: 'Verify once to unlock free Inlay Cloud word mode (no account needed).',
+    verifyHumanBtn: 'Verify human',
+    upgradeProTitle: 'Inlay Pro or API key needed',
+    upgradeProDetail: 'Sentence & Paragraph modes require Inlay Pro ($4.99/mo) or your own API key.',
+    upgradeProBtn: 'View Inlay Pro',
     byCode: {
       unauthenticated: {
         title: 'AI sign-in or API key needed',
@@ -1167,8 +1212,11 @@ const VI_COPY: UiCopy = {
       },
     },
     managedFreeCallout:
-      'Cấp độ Câu i+1 và Đoạn văn cần Inlay Pro hoặc API key riêng (BYOK).',
+      'Cấp độ Câu i+1 và Đoạn văn cần Inlay Pro ($4.99/th hoặc $39/năm) hoặc API key riêng (BYOK).',
     openSettings: 'Mở Cài đặt',
+    verifyHumanBtn: 'Xác minh',
+    viewProBtn: 'Xem Inlay Pro',
+    proPill: 'Inlay Pro',
     offlineFallbackTitle: 'Chế độ cơ bản ngoại tuyến',
     offlineFallbackDetail:
       'Hết lượt AI miễn phí hôm nay — từ cơ bản vẫn dịch cục bộ. Thêm API key trong Cài đặt để bật lại AI đầy đủ.',
@@ -1516,8 +1564,24 @@ const VI_COPY: UiCopy = {
     },
     proTitle: 'Inlay Pro',
     proBadge: 'Đang hoạt động',
-    proFreeBadge: 'Gói Tháng hoặc Năm',
+    proFreeBadge: '$4.99/th · $39/năm',
     proDesc: 'Mở khóa Câu i+1 & Đoạn văn trên cloud không cần tự cấu hình API key (tối đa 5 trình duyệt).',
+    proHighlights: [
+      'Dịch Câu i+1 & Đoạn văn trên cloud (tối đa 1.200 câu/ngày)',
+      'Không cần tự cấu hình API key — dùng tối đa 5 trình duyệt',
+      'Chế độ Từ vẫn miễn phí không cần tài khoản (hoặc dùng API key riêng bất kỳ lúc nào)',
+    ],
+    proStep1Hint: '1. Nhập email để nhận mã đăng nhập 6 số (không cần mật khẩu).',
+    proStep2Hint:
+      '2. Sau khi đăng nhập, chọn gói Tháng ($4.99/th) hoặc Năm ($39/năm · Tiết kiệm 35%) — hoặc gói Pro đã mua sẽ tự kích hoạt.',
+    freeCloudTitle: 'Free Cloud · Chế độ Từ',
+    freeCloudDesc: 'Không cần tài khoản. Xác minh 1 chạm để mở miễn phí tối đa 100 lượt tra từ/ngày.',
+    freeCloudVerifiedBadge: 'Đã xác minh',
+    freeCloudUnverifiedBadge: 'Cần xác minh',
+    freeCloudVerifyBtn: 'Xác minh (miễn phí)',
+    freeCloudVerifyingBtn: 'Đang chờ xác minh…',
+    freeCloudWaitingHint: 'Hoàn tất tích xác minh ở tab vừa mở — tab sẽ tự đóng khi xong.',
+    freeCloudVerifiedToast: 'Xác minh thành công — Inlay Free Cloud đã sẵn sàng.',
     proUpgradeMonthly: 'Nâng cấp gói Tháng ($4.99/th)',
     proUpgradeAnnual: 'Gói Năm ($39/năm · Tiết kiệm 35%)',
     proEmailLabel: 'Email',
@@ -1620,6 +1684,12 @@ const VI_COPY: UiCopy = {
     offlineFallbackTitle: 'Đang dùng chế độ cơ bản ngoại tuyến',
     offlineFallbackDetail:
       'Đã hết lượt AI miễn phí hôm nay — các từ cơ bản vẫn dịch bình thường trên máy. Thêm API key trong Cài đặt để bật lại AI đầy đủ.',
+    verifyHumanTitle: 'Cần xác minh nhanh một lần',
+    verifyHumanDetail: 'Xác minh nhanh để dùng chế độ Từ trên Inlay Cloud miễn phí (không cần tài khoản).',
+    verifyHumanBtn: 'Xác minh ngay',
+    upgradeProTitle: 'Cần Inlay Pro hoặc API key riêng',
+    upgradeProDetail: 'Chế độ Câu i+1 & Đoạn văn cần Inlay Pro ($4.99/th) hoặc API key riêng của bạn.',
+    upgradeProBtn: 'Xem Inlay Pro',
     byCode: {
       unauthenticated: {
         title: 'Cần API key hoặc đăng nhập',

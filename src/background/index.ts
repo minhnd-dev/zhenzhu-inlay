@@ -26,6 +26,10 @@ import {
   handleProVerifyMagicLogin,
 } from './handlers/pro.js';
 import { handleGetDashboardState, handleClearL1Cache } from './handlers/dashboard.js';
+import {
+  handleCompleteCloudTurnstile,
+  handleOpenCloudTurnstile,
+} from './handlers/turnstile.js';
 import { handleOpenOptionsPage, handleSetTabStatusBadge } from './handlers/ui.js';
 import { handleExtensionInstalled } from './install.js';
 import { toExtensionErrorResponse } from './responses.js';
@@ -63,6 +67,9 @@ export async function handleExtensionMessage(
   // UI-only messages need neither settings nor the database.
   if (msg.type === 'OPEN_OPTIONS_PAGE') {
     return handleOpenOptionsPage(msg, deps);
+  }
+  if (msg.type === 'OPEN_CLOUD_TURNSTILE') {
+    return handleOpenCloudTurnstile(msg, deps);
   }
   if (msg.type === 'SET_TAB_STATUS_BADGE') {
     return handleSetTabStatusBadge(msg, deps);
@@ -138,6 +145,8 @@ export async function handleExtensionMessage(
         return await handleProLogout(msg, ctx);
       case 'PRO_DELETE_ACCOUNT':
         return await handleProDeleteAccount(msg, ctx);
+      case 'COMPLETE_CLOUD_TURNSTILE':
+        return await handleCompleteCloudTurnstile(msg, ctx);
       default: {
         const _exhaustive: never = msg;
         return toExtensionErrorResponse(

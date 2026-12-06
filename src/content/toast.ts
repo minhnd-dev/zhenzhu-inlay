@@ -1,6 +1,6 @@
 import type { ErrorCode } from '../shared/errors.js';
 import { getUiCopy, type ToastCopy } from '../shared/i18n.js';
-import { createSvgIcon } from '../shared/icons.js';
+import { createSvgIcon, type IconName } from '../shared/icons.js';
 import type { BlockTransformError, NativeLang } from '../shared/types.js';
 
 export const TOAST_HOST_ID = 'inlay-toast-host';
@@ -10,6 +10,8 @@ export interface ToastControllerOptions {
   getNativeLang?: () => NativeLang;
   onRetry?: () => Promise<void> | void;
   onOpenSettings?: () => Promise<void> | void;
+  onOpenAiSettings?: () => Promise<void> | void;
+  onVerifyHuman?: () => Promise<void> | void;
 }
 
 export interface ToastInfoInput {
@@ -238,6 +240,9 @@ function shouldShowSettingsAction(code: ErrorCode): boolean {
 }
 
 function getToastDedupeKey(error: BlockTransformError): string {
+  if (error.action) {
+    return `${error.code}:${error.action}`;
+  }
   if (error.code === 'rate_limited') {
     return typeof error.retryAfterMs === 'number' && error.retryAfterMs > 60_000
       ? 'rate_limited:daily'
@@ -311,6 +316,14 @@ export function createToastController(options: ToastControllerOptions = {}): Toa
     detail: string;
     showRetry: boolean;
     showSettings: boolean;
+    settingsLabel?: string;
+    onSettingsClick?: () => Promise<void> | void;
+    primaryAction?: {
+      className: string;
+      icon: IconName;
+      label: string;
+      onClick: () => Promise<void> | void;
+    };
   }): void {
     const copy = getCopy();
     const card = ensureMounted();
@@ -359,9 +372,24 @@ export function createToastController(options: ToastControllerOptions = {}): Toa
     safeEl.textContent = copy.dataSafeNote;
     body.appendChild(safeEl);
 
-    if (params.showRetry || params.showSettings) {
+    if (params.primaryAction || params.showRetry || params.showSettings) {
       const actions = doc.createElement('div');
       actions.className = 'toast-actions';
+
+      if (params.primaryAction) {
+        const actionSpec = params.primaryAction;
+        const primaryBtn = doc.createElement('button');
+        primaryBtn.type = 'button';
+        primaryBtn.className = `btn btn-primary ${actionSpec.className}`;
+        primaryBtn.appendChild(createSvgIcon(actionSpec.icon, 13, doc));
+        const actionLabel = doc.createElement('span');
+        actionLabel.textContent = actionSpec.label;
+        primaryBtn.appendChild(actionLabel);
+        primaryBtn.addEventListener('click', () => {
+          void Promise.resolve(actionSpec.onClick()).catch(() => {});
+        });
+        actions.appendChild(primaryBtn);
+      }
 
       if (params.showRetry) {
         const retryBtn = doc.createElement('button');
@@ -394,14 +422,17 @@ export function createToastController(options: ToastControllerOptions = {}): Toa
       if (params.showSettings) {
         const settingsBtn = doc.createElement('button');
         settingsBtn.type = 'button';
-        settingsBtn.className = 'btn btn-primary btn-settings';
+        settingsBtn.className = params.primaryAction
+          ? 'btn btn-settings'
+          : 'btn btn-primary btn-settings';
         settingsBtn.appendChild(createSvgIcon('settings', 13, doc));
         const settingsLabel = doc.createElement('span');
-        settingsLabel.textContent = copy.openSettings;
+        settingsLabel.textContent = params.settingsLabel ?? copy.openSettings;
         settingsBtn.appendChild(settingsLabel);
         settingsBtn.addEventListener('click', () => {
-          if (!options.onOpenSettings) return;
-          void Promise.resolve(options.onOpenSettings()).catch(() => {});
+          const handler = params.onSettingsClick ?? options.onOpenSettings;
+          if (!handler) return;
+          void Promise.resolve(handler()).catch(() => {});
         });
         actions.appendChild(settingsBtn);
       }
@@ -423,6 +454,41 @@ export function createToastController(options: ToastControllerOptions = {}): Toa
     shownKeys.add(dedupeKey);
 
     const copy = getCopy();
+    if (error.action === 'verify_human') {
+      renderToastCard({
+        variant: 'error',
+        title: copy.verifyHumanTitle,
+        detail: copy.verifyHumanDetail,
+        showRetry: false,
+        showSettings: Boolean(options.onOpenSettings),
+        ...(options.onOpenAiSettings ? { onSettingsClick: options.onOpenAiSettings } : {}),
+        ...(options.onVerifyHuman
+          ? {
+              primaryAction: {
+                className: 'btn-verify',
+                icon: 'sparkles',
+                label: copy.verifyHumanBtn,
+                onClick: options.onVerifyHuman,
+              },
+            }
+          : {}),
+      });
+      return;
+    }
+    if (error.action === 'upgrade_pro') {
+      const openAi = options.onOpenAiSettings ?? options.onOpenSettings;
+      renderToastCard({
+        variant: 'error',
+        title: copy.upgradeProTitle,
+        detail: copy.upgradeProDetail,
+        showRetry: false,
+        showSettings: Boolean(openAi),
+        settingsLabel: copy.upgradeProBtn,
+        ...(openAi ? { onSettingsClick: openAi } : {}),
+      });
+      return;
+    }
+
     const guidance = copy.byCode[error.code] ?? copy.byCode.unavailable;
     let detail: string;
     if (

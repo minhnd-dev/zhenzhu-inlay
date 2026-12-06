@@ -1,6 +1,9 @@
 import { InlayError } from '../shared/errors.js';
-import { isHostDisabled } from '../shared/settings.js';
+import { isHostDisabled, MANAGED_CLOUD_BASE_URL } from '../shared/settings.js';
+import { isCloudTurnstileUrl } from '../shared/turnstile.js';
 import type { ExtensionMessage, Settings } from '../shared/types.js';
+
+export { isCloudTurnstileUrl };
 
 /**
  * Who sent a message. Content scripts run inside arbitrary web pages, so a compromised page
@@ -10,7 +13,7 @@ import type { ExtensionMessage, Settings } from '../shared/types.js';
  */
 export type MessageSenderContext =
   | { kind: 'extension_page' }
-  | { kind: 'content_script'; hostname: string }
+  | { kind: 'content_script'; hostname: string; isCloudTurnstilePage?: boolean }
   /** Code inside the service worker itself (and tests), which already has full access. */
   | { kind: 'in_process' };
 
@@ -24,6 +27,7 @@ export const CONTENT_SCRIPT_MESSAGE_TYPES: ReadonlySet<ExtensionMessage['type']>
   'RATE_DUE_WORD',
   'SET_TAB_STATUS_BADGE',
   'OPEN_OPTIONS_PAGE',
+  'OPEN_CLOUD_TURNSTILE',
   'GET_DASHBOARD_STATE',
 ]);
 
@@ -35,6 +39,7 @@ export const CONTENT_SCRIPT_MESSAGE_TYPES: ReadonlySet<ExtensionMessage['type']>
 export function classifyMessageSender(
   sender: { url?: string },
   extensionOrigin: string,
+  cloudBaseUrl: string = MANAGED_CLOUD_BASE_URL,
 ): MessageSenderContext {
   const origin = extensionOrigin.replace(/\/+$/, '');
   if (sender.url !== undefined && origin !== '' && sender.url.startsWith(`${origin}/`)) {
@@ -47,7 +52,12 @@ export function classifyMessageSender(
     // Unparseable sender URL: keep the empty hostname so host-gated work is refused.
     hostname = '';
   }
-  return { kind: 'content_script', hostname };
+  const isTurnstile = isCloudTurnstileUrl(sender.url, cloudBaseUrl);
+  return {
+    kind: 'content_script',
+    hostname,
+    ...(isTurnstile ? { isCloudTurnstilePage: true } : {}),
+  };
 }
 
 /**
@@ -58,6 +68,15 @@ export function authorizeMessageType(
   msg: ExtensionMessage,
   sender: MessageSenderContext,
 ): InlayError | undefined {
+  if (msg.type === 'COMPLETE_CLOUD_TURNSTILE') {
+    if (sender.kind !== 'content_script' || sender.isCloudTurnstilePage === true) {
+      return undefined;
+    }
+    return new InlayError(
+      'forbidden',
+      'Turnstile completion is only allowed from the verification page.',
+    );
+  }
   if (sender.kind === 'content_script' && !CONTENT_SCRIPT_MESSAGE_TYPES.has(msg.type)) {
     return new InlayError('forbidden', 'This action is only available from Inlay settings.');
   }
