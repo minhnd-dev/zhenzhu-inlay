@@ -86,50 +86,17 @@ function encodePng(width, height, rgba) {
 
 /** @typedef {readonly [number, number, number]} Rgb */
 
-// Zhenzhu for Mac's icon palette: cobalt tile, navy outline and pearls, light-blue liquid.
+// Zhenzhu's cobalt tile with pale blue brackets and a white pearl.
 const ZHENZHU_BLUE = /** @type {Rgb} */ ([0x23, 0x62, 0xd1]);
-const PAGE_WHITE = /** @type {Rgb} */ ([0xff, 0xff, 0xff]);
-const PEARL_NAVY = /** @type {Rgb} */ ([0x12, 0x20, 0x3f]);
-const TEXT_BLUE = /** @type {Rgb} */ ([0xa8, 0xbf, 0xec]);
+const BRACKET_BLUE = /** @type {Rgb} */ ([0xc1, 0xd9, 0xff]);
+const PEARL_WHITE = /** @type {Rgb} */ ([0xff, 0xff, 0xff]);
 
 /** Side of the square tile every drawing is laid out on, and its corner radius. */
 const TILE_UNITS = 96;
 const TILE_CORNER_UNITS = 22;
 
-/**
- * A shape on the 96-unit tile, painted in order. A line is a horizontal stroke with round caps; a
- * rect is filled, with rounded corners. An outlined rect is a navy rect under a smaller white one.
- * @typedef {{ kind: 'line', x1: number, x2: number, y: number, width: number, color: Rgb, alpha: number }
- *   | { kind: 'circle', cx: number, cy: number, r: number, color: Rgb, alpha: number }
- *   | { kind: 'rect', x1: number, y1: number, x2: number, y2: number, radius: number, color: Rgb, alpha: number }} Shape
- */
-
-/**
- * A page of text in Zhenzhu's outlined style, with one word set in as a pearl: the word Inlay puts
- * into the page. `apps/site/public/icon.svg` draws the same geometry; change both together.
- * @type {readonly Shape[]}
- */
-const DETAILED_DRAWING = [
-  // The page: a 5-unit navy outline around white, centred on x 21..75, y 14..82.
-  { kind: 'rect', x1: 18.5, y1: 11.5, x2: 77.5, y2: 84.5, radius: 9.5, color: PEARL_NAVY, alpha: 1 },
-  { kind: 'rect', x1: 23.5, y1: 16.5, x2: 72.5, y2: 79.5, radius: 4.5, color: PAGE_WHITE, alpha: 1 },
-  { kind: 'line', x1: 33, x2: 63, y: 32, width: 6, color: TEXT_BLUE, alpha: 1 },
-  { kind: 'line', x1: 33, x2: 38, y: 48, width: 6, color: TEXT_BLUE, alpha: 1 },
-  { kind: 'line', x1: 33, x2: 55, y: 64, width: 6, color: TEXT_BLUE, alpha: 1 },
-  { kind: 'circle', cx: 53, cy: 48, r: 8.5, color: PEARL_NAVY, alpha: 1 },
-];
-
-/**
- * The page and the pearl with heavier strokes for 16 px, where a 5-unit outline is under a pixel
- * and the text lines blur into the page.
- * @type {readonly Shape[]}
- */
-const COMPACT_DRAWING = [
-  { kind: 'rect', x1: 17, y1: 9, x2: 79, y2: 87, radius: 12, color: PEARL_NAVY, alpha: 1 },
-  { kind: 'rect', x1: 25, y1: 17, x2: 71, y2: 79, radius: 5, color: PAGE_WHITE, alpha: 1 },
-  { kind: 'line', x1: 35, x2: 61, y: 32, width: 8, color: TEXT_BLUE, alpha: 1 },
-  { kind: 'circle', cx: 50, cy: 56, r: 12, color: PEARL_NAVY, alpha: 1 },
-];
+const PEARL_RADIUS_UNITS = 10;
+const BRACKET_STROKE_RADIUS_UNITS = 4.5;
 
 /**
  * Transparent margin around the tile per output size. The Chrome Web Store asks for 96 px of art
@@ -151,47 +118,36 @@ function insideTile(u, v) {
 }
 
 /**
- * @param {Shape} shape
+ * The right bracket mirrors the left. Test the vertical stem and the two horizontal arms as
+ * round-capped strokes. InlayMark.svelte and the inlay-site SVGs use the same geometry.
  * @param {number} u
  * @param {number} v
  * @returns {boolean}
  */
-function insideShape(shape, u, v) {
-  if (shape.kind === 'circle') {
-    return Math.hypot(u - shape.cx, v - shape.cy) <= shape.r;
-  }
-  if (shape.kind === 'rect') {
-    const cx = (shape.x1 + shape.x2) / 2;
-    const cy = (shape.y1 + shape.y2) / 2;
-    const qx = Math.max(Math.abs(u - cx) - ((shape.x2 - shape.x1) / 2 - shape.radius), 0);
-    const qy = Math.max(Math.abs(v - cy) - ((shape.y2 - shape.y1) / 2 - shape.radius), 0);
-    return Math.hypot(qx, qy) <= shape.radius;
-  }
-  const nearestX = Math.min(Math.max(u, shape.x1), shape.x2);
-  return Math.hypot(u - nearestX, v - shape.y) <= shape.width / 2;
+function insideBracket(u, v) {
+  const x = Math.min(u, TILE_UNITS - u);
+  const y = Math.min(v, TILE_UNITS - v);
+  const stemY = Math.max(y, 27);
+  const armX = Math.min(Math.max(x, 23), 32);
+  return Math.hypot(x - 23, y - stemY) <= BRACKET_STROKE_RADIUS_UNITS ||
+    Math.hypot(x - armX, y - 27) <= BRACKET_STROKE_RADIUS_UNITS;
 }
 
 /**
  * Colour of one sample point in tile units, or null outside the tile.
- * @param {readonly Shape[]} drawing
  * @param {number} u
  * @param {number} v
  * @returns {Rgb | null}
  */
-function sampleTile(drawing, u, v) {
+function sampleTile(u, v) {
   if (!insideTile(u, v)) {
     return null;
   }
-  /** @type {[number, number, number]} */
-  const rgb = [...ZHENZHU_BLUE];
-  for (const shape of drawing) {
-    if (insideShape(shape, u, v)) {
-      for (let c = 0; c < 3; c += 1) {
-        rgb[c] = (rgb[c] ?? 0) * (1 - shape.alpha) + (shape.color[c] ?? 0) * shape.alpha;
-      }
-    }
+  const center = TILE_UNITS / 2;
+  if (Math.hypot(u - center, v - center) <= PEARL_RADIUS_UNITS) {
+    return PEARL_WHITE;
   }
-  return rgb;
+  return insideBracket(u, v) ? BRACKET_BLUE : ZHENZHU_BLUE;
 }
 
 /**
@@ -204,7 +160,6 @@ export function renderIconPng(size) {
   if (insetPx === undefined) {
     throw new Error(`No icon layout for ${size} px`);
   }
-  const drawing = size <= 16 ? COMPACT_DRAWING : DETAILED_DRAWING;
   const unitsPerPx = TILE_UNITS / (size - 2 * insetPx);
   const samples = 8;
   const rgba = new Uint8Array(size * size * 4);
@@ -219,7 +174,7 @@ export function renderIconPng(size) {
         for (let sx = 0; sx < samples; sx += 1) {
           const u = (x + (sx + 0.5) / samples - insetPx) * unitsPerPx;
           const v = (y + (sy + 0.5) / samples - insetPx) * unitsPerPx;
-          const rgb = sampleTile(drawing, u, v);
+          const rgb = sampleTile(u, v);
           if (rgb !== null) {
             r += rgb[0];
             g += rgb[1];
