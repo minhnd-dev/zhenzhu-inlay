@@ -16,6 +16,7 @@
     "test": "vitest run",
     "build": "node scripts/build.mjs",
     "build:dev": "node scripts/build.mjs --dev",
+    "package": "npm run build && node scripts/package.mjs",
     "check:packs": "node scripts/dicts/v2/quality-gate.mjs public/packs src/shared/data/pack-manifest.json",
     "eval:wsd": "node scripts/eval-wsd.mjs",
     "eval:i1": "node scripts/eval-i1.mjs",

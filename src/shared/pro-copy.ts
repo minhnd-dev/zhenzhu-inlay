@@ -291,4 +291,4 @@ export function getProCopy(lang: NativeLang): typeof en {
 }
 
 /** The public plan comparison; the extension itself only sells where a feature is locked. */
-export const PRICING_PAGE_URL = 'https://inlay.zhenzhu.app/pricing.html';
+export const PRICING_PAGE_URL = 'https://zhenzhu.app/inlay/pricing.html';

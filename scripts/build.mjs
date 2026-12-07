@@ -141,6 +141,9 @@ async function runBuild() {
   }
   generateIcons(path.join(distDir, 'icons'));
 
+  // Localized extension name and summary (also the Chrome Web Store listing's per-language summary).
+  fs.cpSync(path.join(publicDir, '_locales'), path.join(distDir, '_locales'), { recursive: true });
+
   // Copy open-source dictionary packs (gzipped JSON) for lazy runtime loading.
   const srcPacksDir = path.join(publicDir, 'packs');
   const distPacksDir = path.join(distDir, 'packs');
@@ -167,6 +170,7 @@ async function runBuild() {
     'packs/core-ja.json.gz',
     'packs/en-to-ja.json.gz',
     'packs/ja-to-en.json.gz',
+    '_locales/en/messages.json',
   ];
   for (const rel of requiredFiles) {
     const abs = path.join(distDir, rel);

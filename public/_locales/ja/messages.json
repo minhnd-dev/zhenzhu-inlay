@@ -1,0 +1,10 @@
+{
+  "extName": {
+    "message": "Inlay — いつものWebページで語学学習",
+    "description": "Extension name shown in Chrome and the Chrome Web Store."
+  },
+  "extDescription": {
+    "message": "いつも読むページで日本語や中国語を学べます。Inlay があなたのレベルに合わせて一部の単語を置き換え、文脈に合った意味を表示します。",
+    "description": "Summary shown in Chrome and the Chrome Web Store (max 132 characters)."
+  }
+}

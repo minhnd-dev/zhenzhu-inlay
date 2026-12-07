@@ -1,0 +1,10 @@
+{
+  "extName": {
+    "message": "Inlay — Học ngoại ngữ ngay trên trang bạn đọc",
+    "description": "Extension name shown in Chrome and the Chrome Web Store."
+  },
+  "extDescription": {
+    "message": "Học tiếng Nhật hoặc tiếng Trung từ chính các trang bạn đọc: Inlay thay vài từ theo trình độ của bạn, đúng nghĩa trong câu.",
+    "description": "Summary shown in Chrome and the Chrome Web Store (max 132 characters)."
+  }
+}

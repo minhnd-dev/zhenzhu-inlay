@@ -1,0 +1,10 @@
+{
+  "extName": {
+    "message": "Inlay — Adaptive Immersion by Zhenzhu",
+    "description": "Extension name shown in Chrome and the Chrome Web Store."
+  },
+  "extDescription": {
+    "message": "Learn Japanese or Chinese from the pages you already read: Inlay swaps in a few words at your level, with the meaning that fits.",
+    "description": "Summary shown in Chrome and the Chrome Web Store (max 132 characters)."
+  }
+}

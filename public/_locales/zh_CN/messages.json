@@ -1,0 +1,10 @@
+{
+  "extName": {
+    "message": "Inlay — 在常读的网页里学外语",
+    "description": "Extension name shown in Chrome and the Chrome Web Store."
+  },
+  "extDescription": {
+    "message": "在你常读的网页里学日语或中文：Inlay 按你的水平替换少量词语，并给出符合上下文的释义。",
+    "description": "Summary shown in Chrome and the Chrome Web Store (max 132 characters)."
+  }
+}

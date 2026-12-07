@@ -1,0 +1,10 @@
+{
+  "extName": {
+    "message": "Inlay — Aprende idiomas con lo que ya lees",
+    "description": "Extension name shown in Chrome and the Chrome Web Store."
+  },
+  "extDescription": {
+    "message": "Aprende japonés o chino con las páginas que ya lees: Inlay cambia algunas palabras según tu nivel, con el significado que encaja.",
+    "description": "Summary shown in Chrome and the Chrome Web Store (max 132 characters)."
+  }
+}

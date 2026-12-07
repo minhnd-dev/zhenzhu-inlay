@@ -12,3 +12,6 @@ coverage/
 
 # Cached open-source dictionary dumps & build artifacts (downloaded out-of-band)
 .dict-cache/
+
+# Store upload zips (npm run package)
+release/
